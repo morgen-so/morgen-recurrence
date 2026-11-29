@@ -139,34 +139,6 @@ function skippedWall(zones: TimeZones | undefined, instant: Date, wall: Date, ti
 }
 
 /**
- * The UTC UNTIL of a local one in the event's zone: its instant. For a wall
- * clock that a time change skips, RFC 5545 section 3.3.5 gives the instant
- * of a later wall clock (02:30 is read as 03:30), which would keep an
- * occurrence between the two. So unless the rule's own time (`time`: the
- * start, of a rule without times of its own) is skipped too and not after
- * `until`, the result is the last second before the change.
- */
-function untilInstant(zones: TimeZones | undefined, until: Date, timeZone: string, time?: Date): Date | undefined {
-  const instant = toInstantIn(zones, until, timeZone)
-  const wall = instant && fromInstantIn(zones, instant, timeZone)
-  if (!instant || !wall || wall.getTime() === until.getTime() || !time) return instant
-  const own = new Date(until)
-  own.setUTCHours(time.getUTCHours(), time.getUTCMinutes(), time.getUTCSeconds(), 0)
-  const ownInstant = toInstantIn(zones, own, timeZone) as Date
-  const ownSkipped = (fromInstantIn(zones, ownInstant, timeZone) as Date).getTime() !== own.getTime()
-  if (ownSkipped && own <= until) return instant
-  // The wall clock of lo is not after `until`, that of hi is: find the last such second.
-  let lo = instant.getTime() - (wall.getTime() - until.getTime())
-  let hi = instant.getTime()
-  while (hi - lo > 1000) {
-    const mid = lo + Math.floor((hi - lo) / 2000) * 1000
-    if ((fromInstantIn(zones, new Date(mid), timeZone) as Date) <= until) lo = mid
-    else hi = mid
-  }
-  return new Date(lo)
-}
-
-/**
  * The form of the iCalendar date-time values of a calendar object (draft
  * section 3.2, after RFC 5545 section 3.3.5):
  *  - `date`: DATE (`20240101`), for `showWithoutTime` without `timeZone`;
@@ -915,10 +887,7 @@ export interface JsCalendarToRRuleOptions {
   timeZone?: string | null
   /** Time zone conversions; required with `untilForm: 'zoned'` in another zone than UTC. */
   zones?: TimeZones
-  /**
-   * The event's start (floating), required with `keepJsCalendarMeaning`. Also makes an
-   * UNTIL at a wall clock that a time change skips exact (`untilForm: 'zoned'`).
-   */
+  /** The event's start (floating), required with `keepJsCalendarMeaning`. */
   start?: Date
   /** Adds the properties RFC 8984 implicitly adds for `start`. */
   keepJsCalendarMeaning?: boolean
@@ -1027,12 +996,7 @@ function toRRule(rule: JSCalendarRecurrenceRule, options: JsCalendarToRRuleOptio
   }
   if (js.interval !== undefined && js.interval !== 1) parts.push(`INTERVAL=${js.interval}`)
   if (js.count !== undefined) parts.push(`COUNT=${js.count}`)
-  if (r.until) {
-    // The time of every occurrence, when the rule has one: its start's.
-    const subDaily = ['hourly', 'minutely', 'secondly'].includes(js.frequency)
-    const time = subDaily || js.byHour || js.byMinute || js.bySecond ? undefined : options.start
-    parts.push(`UNTIL=${untilToICal(r.until, options, time)}`)
-  }
+  if (r.until) parts.push(`UNTIL=${untilToICal(r.until, options)}`)
   add('BYMONTH', js.byMonth)
   add('BYWEEKNO', js.byWeekNo)
   add('BYYEARDAY', js.byYearDay)
@@ -1075,7 +1039,7 @@ function notInRfc5545(r: JSCalendarRecurrenceRule, allDay: boolean): string | un
   return found.length ? found.join(', ') : undefined
 }
 
-function untilToICal(until: Time, { untilForm = 'local', timeZone, zones }: JsCalendarToRRuleOptions, time?: Date) {
+function untilToICal(until: Time, { untilForm = 'local', timeZone, zones }: JsCalendarToRRuleOptions) {
   if (until.utc) {
     // A UTC `until` (lenient): as is in UTC, else in the event's wall clock.
     if (untilForm === 'utc' || untilForm === 'zoned') return formatICal(until.value, { utc: true })
@@ -1091,7 +1055,7 @@ function untilToICal(until: Time, { untilForm = 'local', timeZone, zones }: JsCa
     case 'utc':
       return formatICal(d, { utc: true })
     case 'zoned': {
-      const instant = timeZone ? untilInstant(zones, d, timeZone, time) : undefined
+      const instant = timeZone ? toInstantIn(zones, d, timeZone) : undefined
       if (!instant) throw new TypeError('An UNTIL in a time zone needs timeZone and zones')
       return formatICal(instant, { utc: true })
     }
@@ -1449,8 +1413,16 @@ export function recurrenceOverridesFromICal(
     // The same start again: one occurrence, with the duration either has.
     const duration = out[r.key]?.duration as string | undefined
     if (duration === undefined) out[r.key] = r.patch
-    else if (r.patch.duration !== undefined && seconds(r.key, r.patch.duration as string) !== seconds(r.key, duration)) {
-      issue(`RDATE ${r.text} is there again with the duration ${duration}, which is kept`)
+    else if (r.patch.duration !== undefined && r.patch.duration !== duration) {
+      const again = r.patch.duration as string
+      // Days are counted in the event's zone: comparing them with hours needs its time changes.
+      const blind = /[DW]/.test(duration + again) && event !== undefined &&
+        !toInstantIn(zones, localDateTime(r.key) as Date, event)
+      if (blind) {
+        issue(`RDATE ${r.text} is there again with the duration ${duration}: zones is needed to compare them; ${duration} is kept`)
+      } else if (seconds(r.key, again) !== seconds(r.key, duration)) {
+        issue(`RDATE ${r.text} is there again with the duration ${duration}, which is kept`)
+      }
     }
   }
   return Object.fromEntries(Object.keys(out).sort().map((k) => [k, out[k]]))

@@ -96,35 +96,6 @@ DateTime? _skippedWall(TimeZones? zones, DateTime instant, DateTime wall, String
   return null;
 }
 
-/// The UTC UNTIL of a local one in the event's zone: its instant. For a wall
-/// clock that a time change skips, RFC 5545 section 3.3.5 gives the instant
-/// of a later wall clock (02:30 is read as 03:30), which would keep an
-/// occurrence between the two. So unless the rule's own time ([time]: the
-/// start, of a rule without times of its own) is skipped too and not after
-/// [until], the result is the last second before the change.
-DateTime? _untilInstant(TimeZones? zones, DateTime until, String timeZone, DateTime? time) {
-  final instant = _toInstantIn(zones, until, timeZone);
-  final wall = instant == null ? null : _fromInstantIn(zones, instant, timeZone);
-  if (instant == null || wall == null || wall.isAtSameMomentAs(until) || time == null) {
-    return instant;
-  }
-  final own = DateTime.utc(until.year, until.month, until.day, time.hour, time.minute, time.second);
-  final ownSkipped =
-      !_fromInstantIn(zones, _toInstantIn(zones, own, timeZone)!, timeZone)!.isAtSameMomentAs(own);
-  if (ownSkipped && !own.isAfter(until)) return instant;
-  // The wall clock of lo is not after `until`, that of hi is: find the last such second.
-  var lo = instant.subtract(wall.difference(until)), hi = instant;
-  while (hi.difference(lo).inSeconds > 1) {
-    final mid = lo.add(Duration(seconds: hi.difference(lo).inSeconds ~/ 2));
-    if (_fromInstantIn(zones, mid, timeZone)!.isAfter(until)) {
-      hi = mid;
-    } else {
-      lo = mid;
-    }
-  }
-  return lo;
-}
-
 /// Receives what lenient conversion left out or changed.
 typedef OnWarning = void Function(String message);
 
@@ -641,12 +612,7 @@ String? _toRRule(
   if (interval != null && interval != 1) parts.add('INTERVAL=$interval');
   if (r['count'] != null) parts.add('COUNT=${r['count']}');
   if (r['until'] case final _Time until) {
-    // The time of every occurrence, when the rule has one: its start's.
-    final ownTimes = const ['hourly', 'minutely', 'secondly'].contains(r['frequency']) ||
-        r['byHour'] != null ||
-        r['byMinute'] != null ||
-        r['bySecond'] != null;
-    parts.add('UNTIL=${_untilToICal(until, untilForm, timeZone, zones, ownTimes ? null : start)}');
+    parts.add('UNTIL=${_untilToICal(until, untilForm, timeZone, zones)}');
   }
   add('BYMONTH', 'byMonth');
   add('BYWEEKNO', 'byWeekNo');
@@ -871,8 +837,7 @@ Map<String, Object?>? _checkRule(Map<String, Object?> rule, _Issues issue) {
   return r;
 }
 
-String _untilToICal(
-    _Time until, ICalDateForm form, String? timeZone, TimeZones? zones, DateTime? time) {
+String _untilToICal(_Time until, ICalDateForm form, String? timeZone, TimeZones? zones) {
   if (until.utc) {
     // A UTC `until` (lenient): as is in UTC, else in the event's wall clock.
     if (form == ICalDateForm.utc || form == ICalDateForm.zoned) {
@@ -891,7 +856,7 @@ String _untilToICal(
     case ICalDateForm.utc:
       return _formatICal(d, utc: true);
     case ICalDateForm.zoned:
-      final instant = timeZone == null ? null : _untilInstant(zones, d, timeZone, time);
+      final instant = timeZone == null ? null : _toInstantIn(zones, d, timeZone);
       if (instant == null) throw ArgumentError('An UNTIL in a time zone needs timeZone and zones');
       return _formatICal(instant, utc: true);
   }
@@ -1186,6 +1151,14 @@ Map<String, Map<String, Object?>> recurrenceOverridesFromICal(Iterable<String> p
     final again = patches[i]['duration'] as String?;
     if (duration == null) {
       out[r.key] = patches[i];
+    } else if (again != null &&
+        again != duration &&
+        RegExp('[DW]').hasMatch(duration + again) &&
+        event != null &&
+        _toInstantIn(zones, DateTime.parse('${r.key}Z'), event) == null) {
+      // Days are counted in the event's zone: comparing them with hours needs its time changes.
+      issue('RDATE ${r.text} is there again with the duration $duration: zones is needed to '
+          'compare them; $duration is kept');
     } else if (again != null && seconds(r.key, again) != seconds(r.key, duration)) {
       issue('RDATE ${r.text} is there again with the duration $duration, which is kept');
     }

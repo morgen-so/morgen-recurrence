@@ -182,26 +182,6 @@ void main() {
     }
   });
 
-  test('an until at a skipped wall clock keeps the expanded dates through a round trip', () {
-    // 02:30 on March 30, 2025 is skipped in Zurich. Starts after it, at it,
-    // before the change, and skipped but after it.
-    const rule = {'frequency': 'daily', 'until': '2025-03-30T02:30:00'};
-    for (final (hour, minute, last) in [(3, 15, 29), (2, 30, 30), (1, 45, 30), (2, 45, 29)]) {
-      final start = DateTime.utc(2025, 3, 25, hour, minute);
-      List<DateTime> dates(Map<String, Object?> r) =>
-          RRule(RRuleOptions.fromJsCalendar(r, start)!).all();
-      final line = jsCalendarToRRule(rule,
-          untilForm: ICalDateForm.zoned,
-          timeZone: 'Europe/Zurich',
-          zones: zones,
-          start: start,
-          strict: true)!;
-      final back = rruleToJsCalendar(line, timeZone: 'Europe/Zurich', zones: zones, strict: true)!;
-      expect(dates(rule).last, DateTime.utc(2025, 3, last, hour, minute));
-      expect(dates(back), dates(rule), reason: '$line for a start at $hour:$minute');
-    }
-  });
-
   group('recurrence overrides round trip', () {
     final random = Random(_seed + 1);
     const forms = ICalDateForm.values;

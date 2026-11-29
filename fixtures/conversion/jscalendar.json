@@ -4644,7 +4644,7 @@
    }
   },
   {
-   "id": "until-at-skipped-wall-clock-start-after-it",
+   "id": "until-at-skipped-wall-clock-with-start",
    "fn": "jsCalendarToRRule",
    "input": {
     "frequency": "daily",
@@ -4669,91 +4669,7 @@
     "start": "2025-03-01T03:15:00",
     "strict": true
    },
-   "expected": "FREQ=DAILY;UNTIL=20250330T005959Z"
-  },
-  {
-   "id": "until-at-skipped-wall-clock-start-before-the-change",
-   "fn": "jsCalendarToRRule",
-   "input": {
-    "frequency": "daily",
-    "until": "2025-03-30T02:30:00"
-   },
-   "options": {
-    "eventTimeZone": "Europe/Zurich",
-    "offsets": {
-     "Europe/Zurich": [
-      "+01:00",
-      [
-       "2025-03-30T01:00:00Z",
-       "+02:00"
-      ],
-      [
-       "2025-10-26T01:00:00Z",
-       "+01:00"
-      ]
-     ]
-    },
-    "untilForm": "zoned",
-    "start": "2025-03-01T01:45:00",
-    "strict": true
-   },
-   "expected": "FREQ=DAILY;UNTIL=20250330T005959Z"
-  },
-  {
-   "id": "until-at-skipped-wall-clock-start-skipped-too",
-   "fn": "jsCalendarToRRule",
-   "input": {
-    "frequency": "daily",
-    "until": "2025-03-30T02:30:00"
-   },
-   "options": {
-    "eventTimeZone": "Europe/Zurich",
-    "offsets": {
-     "Europe/Zurich": [
-      "+01:00",
-      [
-       "2025-03-30T01:00:00Z",
-       "+02:00"
-      ],
-      [
-       "2025-10-26T01:00:00Z",
-       "+01:00"
-      ]
-     ]
-    },
-    "untilForm": "zoned",
-    "start": "2025-03-01T02:30:00",
-    "strict": true
-   },
    "expected": "FREQ=DAILY;UNTIL=20250330T013000Z"
-  },
-  {
-   "id": "until-at-skipped-wall-clock-start-skipped-after-it",
-   "fn": "jsCalendarToRRule",
-   "input": {
-    "frequency": "daily",
-    "until": "2025-03-30T02:30:00"
-   },
-   "options": {
-    "eventTimeZone": "Europe/Zurich",
-    "offsets": {
-     "Europe/Zurich": [
-      "+01:00",
-      [
-       "2025-03-30T01:00:00Z",
-       "+02:00"
-      ],
-      [
-       "2025-10-26T01:00:00Z",
-       "+01:00"
-      ]
-     ]
-    },
-    "untilForm": "zoned",
-    "start": "2025-03-01T02:45:00",
-    "strict": true
-   },
-   "expected": "FREQ=DAILY;UNTIL=20250330T005959Z"
   },
   {
    "id": "until-at-skipped-wall-clock-without-start",
@@ -4781,37 +4697,6 @@
     "strict": true
    },
    "expected": "FREQ=DAILY;UNTIL=20250330T013000Z"
-  },
-  {
-   "id": "until-at-skipped-wall-clock-rule-with-own-times",
-   "fn": "jsCalendarToRRule",
-   "input": {
-    "frequency": "daily",
-    "until": "2025-03-30T02:30:00",
-    "byHour": [
-     3
-    ]
-   },
-   "options": {
-    "eventTimeZone": "Europe/Zurich",
-    "offsets": {
-     "Europe/Zurich": [
-      "+01:00",
-      [
-       "2025-03-30T01:00:00Z",
-       "+02:00"
-      ],
-      [
-       "2025-10-26T01:00:00Z",
-       "+01:00"
-      ]
-     ]
-    },
-    "untilForm": "zoned",
-    "start": "2025-03-01T03:15:00",
-    "strict": true
-   },
-   "expected": "FREQ=DAILY;UNTIL=20250330T013000Z;BYHOUR=3"
   },
   {
    "id": "period-with-a-day-at-skipped-start-in-event-zone",
@@ -4954,6 +4839,63 @@
     },
     "2011-12-31T02:00:00": {
      "excluded": true
+    }
+   }
+  },
+  {
+   "id": "periods-of-same-start-a-day-and-24-hours-differ-across-time-change",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;TZID=Europe/Zurich;VALUE=PERIOD:20250329T090000/P1D,20250329T090000/PT24H"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "id": "periods-of-same-start-a-day-and-hours-without-zones-strict",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;TZID=Europe/Zurich;VALUE=PERIOD:20250329T090000/P1D,20250329T090000/PT24H"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "strict": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "id": "periods-of-same-start-a-day-and-hours-without-zones-keep-first",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;TZID=Europe/Zurich;VALUE=PERIOD:20250329T090000/P1D,20250329T090000/PT24H"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "warnings": 1
+   },
+   "expected": {
+    "2025-03-29T09:00:00": {
+     "duration": "P1D"
     }
    }
   }

@@ -299,16 +299,14 @@ Every function also takes `strict` and `onWarning` (below).
     becomes `2025-10-26T02:59:59`, which keeps an occurrence at 02:45
     (`00:45Z`). Written back it is `UNTIL=20251026T005959Z`, with the same
     occurrences.
-  - A stored `until` at a local time that a time change skips (02:30 on
-    March 30, 2025 in Zurich) has no exact UTC form for every rule: RFC 5545
-    section 3.3.5 reads it as `01:30Z`, which is 03:30, so a rule at 03:15
-    would get one more occurrence. With `start`, the library knows the time
-    of the occurrences (of a rule without BYHOUR, BYMINUTE or BYSECOND, daily
-    or less frequent) and writes the last second before the change,
-    `UNTIL=20250330T005959Z`, unless the start's own time is skipped too and
-    not after `until` (a rule at 02:30). Without `start`, it writes
-    `01:30Z`. Reading has no `start`: a UTC UNTIL just after a skipped hour
-    keeps a rule's occurrence at a skipped local time before it.
+  - A stored `until` at a local time that a time change skips is written as
+    RFC 5545 section 3.3.5 and RFC 8984 read it, with the offset before the
+    change: 02:30 on March 30, 2025 in Zurich is `UNTIL=20250330T013000Z`.
+    That instant is 03:30, so it reads back as `2025-03-30T03:30:00`. An
+    expander that compares local times, like this library's, then gives a
+    rule between the two (at 03:15) one more occurrence. The same hour has a
+    limit on reading: a UTC UNTIL just after it keeps a rule's occurrence at
+    a skipped local time before it.
 - **Implicit properties.** RFC 8984 section 4.3.3.1 (step 3) adds properties
   that RFC 5545 implementations such as rrule.js do not. So a literal mapping
   can change the occurrences of a few rules: `FREQ=YEARLY;BYMONTHDAY=15` is the
@@ -354,6 +352,8 @@ Every function also takes `strict` and `onWarning` (below).
     RDATEs is a PERIOD, its duration is kept, in either order. Two PERIODs
     of one start with different ends are reported, and the first is kept;
     `PT1H`, `PT60M` and an explicit end an hour later are the same.
+    Comparing days with hours (`P1D` and `PT24H`) needs `zones`; without it
+    the pair is reported.
   - A key is a local time in the event's zone, and it names one instant: of
     a local time that occurs twice (when clocks go back), the first (RFC
     8984 section 1.4.5). The second one has no key. In Zurich on October 26,
@@ -559,7 +559,10 @@ the stored schema holds less than the library returns. Desktop, Kai and the
 integration service keep `recurrenceRules` and `recurrenceOverrides` only,
 so an EXRULE (`excludedRecurrenceRules`) is not stored: a daily rule with an
 EXRULE for Sundays would be written back as `RRULE:FREQ=DAILY`, with every
-Sunday. `toMorgenRule` drops an hourly rule in the same way. So check what
+Sunday. `toMorgenRule` drops an hourly rule in the same way. Stored rules
+are expanded as JSCalendar, so read them with `keepRRuleMeaning`: without
+it, `FREQ=YEARLY;BYMONTHDAY=15;COUNT=3` from January 15, 2024 would move
+from three months of 2024 to January 15 of three years. So check what
 is left after the conversion to the stored schema, and when a part is
 missing, keep what is stored and skip the recurrence write:
 
@@ -574,6 +577,8 @@ function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
   let warned = false
   const recurrence = recurrenceFromICal(lines, {
     ...options,
+    // Stored rules are expanded as JSCalendar: keep the RRULE's occurrences.
+    keepRRuleMeaning: true,
     onWarning: (message) => {
       warned = true
       onWarning(message)
@@ -732,12 +737,11 @@ function recurrenceLines(
   overrides: Record<string, unknown> | null | undefined,
   allDay: boolean,
   tz: string | null | undefined,
-  isOccurrence?: (recurrenceId: Date) => boolean,
-  start?: Date
+  isOccurrence?: (recurrenceId: Date) => boolean
 ) {
   return recurrenceToICal(
     { recurrenceRules: (rules ?? []).map((r) => fromMorgenRule(r, onWarning)), recurrenceOverrides: overrides },
-    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, start, onWarning }
+    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, onWarning }
   )
 }
 ```
@@ -745,7 +749,7 @@ function recurrenceLines(
 | old | new |
 |---|---|
 | `iCalendarRecurrencesToJSCalendar(lines, tz)` | `recurrenceFromICal(lines, { timeZone: tz, zones, onWarning })`, then `toMorgenRule` on each rule |
-| `jsCalendarToICalendarRecurrences(rules, overrides, allDay, tz)` | `recurrenceLines(rules, overrides, allDay, tz, isOccurrence, start)`; `.properties` are the lines, `.overrides` the instances to write separately |
+| `jsCalendarToICalendarRecurrences(rules, overrides, allDay, tz)` | `recurrenceLines(rules, overrides, allDay, tz, isOccurrence)`; `.properties` are the lines, `.overrides` the instances to write separately |
 | `iCalRecurrenceRuleToJSCalendarRecurrenceRule(rrule, tz)` | `toMorgenRule(rruleToJsCalendar(rrule, { timeZone: tz, zones, onWarning }))` |
 | `jsCalendarRecurrenceRuleToICalRecurrenceRule(rule, allDay, tz)` | `'RRULE:' + jsCalendarToRRule(fromMorgenRule(rule, onWarning), { untilForm: form(allDay, tz), timeZone: tz, zones })` |
 

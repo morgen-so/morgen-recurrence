@@ -4,6 +4,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { recurrenceLines, recurrenceToSave, ruleForWrite, warnings } from '../examples/caller-adapters'
+import { jsCalendarToRRule, RRule } from '../src/index'
 import { zones } from './zones'
 
 it('the README adapters are the compiled examples', () => {
@@ -59,4 +60,10 @@ it('a recurrence read with a warning is not saved', () => {
   expect(recurrenceToSave(['RRULE:FREQ=DAILY'], options)?.recurrenceRules).toEqual([
     { '@type': 'RecurrenceRule', frequency: 'daily', interval: 1 },
   ])
+  // The stored rule keeps the RRULE's dates: the 15th of three months of 2024, not of three Januaries.
+  const [stored] = recurrenceToSave(['RRULE:FREQ=YEARLY;BYMONTHDAY=15;COUNT=3'], options)!.recurrenceRules
+  const start = new Date('2024-01-15T09:00:00Z')
+  const back = jsCalendarToRRule(stored, { keepJsCalendarMeaning: true, start })!
+  const dates = new RRule({ ...RRule.parseString(back), dtstart: start }).all()
+  expect(dates.map((d) => d.toISOString().slice(0, 10))).toEqual(['2024-01-15', '2024-02-15', '2024-03-15'])
 })

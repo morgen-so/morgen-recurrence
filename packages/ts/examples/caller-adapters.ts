@@ -160,6 +160,8 @@ function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
   let warned = false
   const recurrence = recurrenceFromICal(lines, {
     ...options,
+    // Stored rules are expanded as JSCalendar: keep the RRULE's occurrences.
+    keepRRuleMeaning: true,
     onWarning: (message) => {
       warned = true
       onWarning(message)
@@ -193,12 +195,11 @@ function recurrenceLines(
   overrides: Record<string, unknown> | null | undefined,
   allDay: boolean,
   tz: string | null | undefined,
-  isOccurrence?: (recurrenceId: Date) => boolean,
-  start?: Date
+  isOccurrence?: (recurrenceId: Date) => boolean
 ) {
   return recurrenceToICal(
     { recurrenceRules: (rules ?? []).map((r) => fromMorgenRule(r, onWarning)), recurrenceOverrides: overrides },
-    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, start, onWarning }
+    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, onWarning }
   )
 }
 
