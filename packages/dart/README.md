@@ -16,7 +16,59 @@ rule.after(dt); rule.before(dt);
 RRule.fromString('DTSTART:20240101T090000\nRRULE:FREQ=DAILY;COUNT=3');
 RRuleOptions.parseString('RRULE:FREQ=WEEKLY', dtstart: start); // rrule.js parseString
 RRuleOptions.fromJsCalendar(jsCalendarRule, dtstart);   // JSCalendar (RFC 8984)
+rruleToJsCalendar('FREQ=WEEKLY;BYDAY=MO');               // RRULE -> RecurrenceRule
+jsCalendarToRRule({'frequency': 'weekly'});              // RecurrenceRule -> RRULE
+recurrenceOverridesFromICal(['EXDATE:20240102T090000']);  // EXDATE/RDATE <-> overrides
+recurrenceFromICal(googleEvent.recurrence, timeZone: tz, zones: zones); // a whole recurrence
 ```
+
+The JSCalendar conversion follows draft-ietf-calext-jscalendar-icalendar. It is
+lenient by default: problems go to `onWarning`, or throw a `FormatException`
+with `strict: true`. See
+[JSCalendar conversion](../../README.md#jscalendar-conversion). It follows the RFCs, not Morgen's
+schemas: what a project adapts (the frequency limit, a default `interval`,
+`null` for no recurrence, override components, provider writes) is in
+[What the caller adapts](../../README.md#what-the-caller-adapts).
+
+`zones` comes from the app's time zone library. Its `toInstant` must give
+the first of two equal local times (RFC 5545 section 3.3.5).
+`TZDateTime(location, …)` of the `timezone` package (checked with 0.11.2)
+gives the second, so an adapter on that package looks for the first:
+
+```dart
+DateTime fromInstant(DateTime instant, String zone) {
+  final t = tz.TZDateTime.from(instant, tz.getLocation(zone));
+  return DateTime.utc(t.year, t.month, t.day, t.hour, t.minute, t.second);
+}
+
+DateTime toInstant(DateTime wall, String zone) {
+  // The first instant with this wall clock, among the zone's offsets.
+  final instants = [
+    for (final z in tz.getLocation(zone).zones) wall.subtract(z.offset)
+  ].where((i) => fromInstant(i, zone) == wall).toList()
+    ..sort();
+  if (instants.isNotEmpty) return instants.first;
+  // A wall clock that a time change skips: TZDateTime reads it with the offset before.
+  final t = tz.TZDateTime(tz.getLocation(zone), wall.year, wall.month, wall.day, wall.hour,
+      wall.minute, wall.second);
+  return DateTime.fromMillisecondsSinceEpoch(t.millisecondsSinceEpoch, isUtc: true);
+}
+
+const zones = TimeZones(toInstant: toInstant, fromInstant: fromInstant);
+```
+
+This package does not depend on `timezone`, so the adapter is not part of
+its tests: test it in the app. In Europe/Zurich, `toInstant` of
+`2025-10-26T02:30:00` is `00:30Z` (not `01:30Z`), and of the skipped
+`2025-03-30T02:30:00` it is `01:30Z`. In Pacific/Kwajalein, where a
+change in 1969 set the clocks back 23 hours, the first `1969-09-30T15:00:00`
+is `04:00Z`.
+
+In lenient mode a warning means a value was left out or kept without
+conversion, so do not save or write back a recurrence that was read with
+warnings, or one with `excludedRecurrenceRules` or a rule your schema does
+not store; see
+[Warnings and saving](../../README.md#what-the-caller-adapts).
 
 Times are **floating**: `DateTime`s with `isUtc: true` whose fields hold the
 wall clock. Non-UTC inputs are read by their fields. There is no time zone
@@ -44,7 +96,7 @@ Supported beyond rrule.js:
 - Invalid values (outside RFC 5545's ranges) throw `ArgumentError` /
   `FormatException`.
 
-Not included: TZID, RRuleSet (RDATE/EXDATE), BYEASTER, text (NLP). The RFC 8984
+Not included: TZID, RRuleSet (expanding RDATE/EXDATE), BYEASTER, text (NLP). The RFC 8984
 rule that the start is always the first occurrence (and counts towards
 `count`) is left to the caller.
 
