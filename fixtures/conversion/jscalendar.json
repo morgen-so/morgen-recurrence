@@ -4030,6 +4030,618 @@
      1
     ]
    }
+  },
+  {
+   "id": "until-utc-in-second-repeated-hour",
+   "fn": "rruleToJsCalendar",
+   "input": "FREQ=WEEKLY;UNTIL=20251026T013000Z",
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "@type": "RecurrenceRule",
+    "frequency": "weekly",
+    "until": "2025-10-26T02:59:59"
+   }
+  },
+  {
+   "id": "until-utc-in-first-repeated-hour",
+   "fn": "rruleToJsCalendar",
+   "input": "FREQ=WEEKLY;UNTIL=20251026T003000Z",
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "@type": "RecurrenceRule",
+    "frequency": "weekly",
+    "until": "2025-10-26T02:30:00"
+   }
+  },
+  {
+   "id": "until-utc-after-skipped-hour",
+   "fn": "rruleToJsCalendar",
+   "input": "FREQ=WEEKLY;UNTIL=20250330T013000Z",
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "@type": "RecurrenceRule",
+    "frequency": "weekly",
+    "until": "2025-03-30T03:30:00"
+   }
+  },
+  {
+   "id": "until-end-of-repeated-hour-back",
+   "fn": "jsCalendarToRRule",
+   "input": {
+    "frequency": "weekly",
+    "until": "2025-10-26T02:59:59"
+   },
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "untilForm": "zoned",
+    "strict": true
+   },
+   "expected": "FREQ=WEEKLY;UNTIL=20251026T005959Z"
+  },
+  {
+   "id": "lenient-until-utc-second-repeated-hour-local",
+   "fn": "jsCalendarToRRule",
+   "input": {
+    "frequency": "weekly",
+    "until": "2025-10-26T01:30:00Z"
+   },
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "untilForm": "local"
+   },
+   "expected": "FREQ=WEEKLY;UNTIL=20251026T025959"
+  },
+  {
+   "id": "exdate-at-skipped-wall-clock-has-both-ids",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "EXDATE;TZID=Europe/Zurich:20250330T023000"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-03-30T02:30:00": {
+     "excluded": true
+    },
+    "2025-03-30T03:30:00": {
+     "excluded": true
+    }
+   }
+  },
+  {
+   "id": "exdate-utc-after-skipped-hour-has-both-ids",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "EXDATE:20250330T013000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-03-30T02:30:00": {
+     "excluded": true
+    },
+    "2025-03-30T03:30:00": {
+     "excluded": true
+    }
+   }
+  },
+  {
+   "id": "exdate-utc-an-hour-after-skipped-hour-has-one-id",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "EXDATE:20250330T023000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-03-30T04:30:00": {
+     "excluded": true
+    }
+   }
+  },
+  {
+   "id": "rdate-at-skipped-wall-clock-is-its-instant",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;TZID=Europe/Zurich:20250330T023000",
+    "RDATE:20250330T013000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-03-30T03:30:00": {}
+   }
+  },
+  {
+   "id": "rdate-at-skipped-wall-clock-removed-by-utc-exdate",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;TZID=Europe/Zurich:20250330T023000",
+    "EXDATE:20250330T013000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-03-30T02:30:00": {
+     "excluded": true
+    },
+    "2025-03-30T03:30:00": {
+     "excluded": true
+    }
+   }
+  },
+  {
+   "id": "rdate-then-period-of-same-start-keeps-duration",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE:20250106T090000",
+    "RDATE;VALUE=PERIOD:20250106T090000/PT2H"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {
+     "duration": "PT2H"
+    }
+   }
+  },
+  {
+   "id": "period-then-rdate-of-same-start-keeps-duration",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/PT2H",
+    "RDATE:20250106T090000"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {
+     "duration": "PT2H"
+    }
+   }
+  },
+  {
+   "id": "periods-of-same-start-with-two-durations-strict",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/PT2H,20250106T080000Z/PT3H"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "id": "periods-of-same-start-with-two-durations-keep-first",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/PT2H,20250106T080000Z/PT3H"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "warnings": 1
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {
+     "duration": "PT2H"
+    }
+   }
+  },
+  {
+   "id": "period-starts-in-event-zone-ends-in-utc",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/20250106T100000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {
+     "duration": "PT2H"
+    }
+   }
+  },
+  {
+   "id": "period-utc-end-with-earlier-fields-is-after-start",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/20250106T083000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {
+     "duration": "PT30M"
+    }
+   }
+  },
+  {
+   "id": "period-utc-end-at-start-strict",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/20250106T080000Z"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "id": "period-end-equal-to-start-strict",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/20250106T090000"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "id": "period-end-equal-to-start-is-plain-rdate",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/20250106T090000"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "warnings": 1
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {}
+   }
+  },
+  {
+   "id": "period-zero-duration-strict",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/PT0S"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "strict": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "id": "period-zero-duration-is-plain-rdate",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T090000/PT0S"
+   ],
+   "options": {
+    "eventTimeZone": "Europe/Zurich",
+    "offsets": {
+     "Europe/Zurich": [
+      "+01:00",
+      [
+       "2025-03-30T01:00:00Z",
+       "+02:00"
+      ],
+      [
+       "2025-10-26T01:00:00Z",
+       "+01:00"
+      ]
+     ]
+    },
+    "warnings": 1
+   },
+   "expected": {
+    "2025-01-06T09:00:00": {}
+   }
+  },
+  {
+   "id": "period-start-utc-end-local-without-event-zone",
+   "fn": "recurrenceOverridesFromICal",
+   "input": [
+    "RDATE;VALUE=PERIOD:20250106T080000Z/20250106T100000"
+   ],
+   "options": {
+    "warnings": 2
+   },
+   "expected": {
+    "2025-01-06T08:00:00": {
+     "duration": "PT2H"
+    }
+   }
   }
  ]
 }

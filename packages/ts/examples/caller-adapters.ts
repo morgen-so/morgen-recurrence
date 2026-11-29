@@ -1,8 +1,8 @@
 // The caller-side adapters of the README ("What the caller adapts" and
 // "Replacing the ical.ts converters"), compiled by `npm run typecheck` and
 // checked against the README by test/readme.test.ts, so the README's code
-// compiles; test/readme.test.ts also runs `recurrenceLines` and
-// `ruleForWrite`. The Morgen types below are stand-ins with the shapes of the
+// compiles; test/readme.test.ts also runs `recurrenceLines`, `ruleForWrite`
+// and `recurrenceToSave`. The Morgen types below are stand-ins with the shapes of the
 // projects' own types (desktop, Kai, backend, integration service); the
 // moment-timezone and morgen-tz-service declarations are the parts used.
 /* eslint-disable @typescript-eslint/no-unused-vars */
@@ -148,6 +148,21 @@ function recurrenceRulesOrNull(lines: string[], options: RecurrenceFromICalOptio
   return recurrenceRules
 }
 
+// --- README: "Warnings and saving". -------------------------------------------
+
+/** A recurrence that is safe to save, or null when a warning says a part was left out or not converted. */
+function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
+  let warned = false
+  const recurrence = recurrenceFromICal(lines, {
+    ...options,
+    onWarning: (message) => {
+      warned = true
+      onWarning(message)
+    },
+  })
+  return warned ? null : recurrence
+}
+
 // --- README: "Replacing the ical.ts converters". -----------------------------
 
 const fmt = (d: Date) => d.toISOString().slice(0, 19)
@@ -199,6 +214,7 @@ export {
   ruleForWrite,
   toMorgenRule,
   recurrenceRulesOrNull,
+  recurrenceToSave,
   recurrenceLines,
   zones,
   form,

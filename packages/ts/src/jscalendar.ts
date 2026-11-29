@@ -99,6 +99,43 @@ const fromInstantIn = (zones: TimeZones | undefined, instant: Date, timeZone: st
   isUtcName(timeZone) ? instant : zones?.fromInstant(instant, timeZone)
 
 /**
+ * The local UNTIL of a UTC one: the last wall clock whose instant is not
+ * after it. That is the instant's own wall clock, except in the second pass
+ * of an hour that occurs twice: a LocalDateTime there names the first pass
+ * (RFC 8984 section 1.4.5), so the whole hour is before the instant and the
+ * result is its last second.
+ */
+function untilWall(zones: TimeZones | undefined, instant: Date, timeZone: string): Date | undefined {
+  const wall = fromInstantIn(zones, instant, timeZone)
+  const first = wall && toInstantIn(zones, wall, timeZone)
+  if (!wall || !first || first >= instant) return wall
+  // toInstant(lo) is not after the instant, toInstant(hi) is: find the last such second.
+  let lo = wall.getTime()
+  let hi = lo + (instant.getTime() - first.getTime())
+  while (hi - lo > 1000) {
+    const mid = lo + Math.floor((hi - lo) / 2000) * 1000
+    if ((toInstantIn(zones, new Date(mid), timeZone) as Date) <= instant) lo = mid
+    else hi = mid
+  }
+  return new Date(lo)
+}
+
+/**
+ * The other local time of an instant just after a time change that skips
+ * wall clocks: the skipped wall clock that RFC 5545 section 3.3.5 reads as
+ * this instant (with the offset before the change). Undefined for any other
+ * instant. Looks three hours back for the offset before.
+ */
+function skippedWall(zones: TimeZones | undefined, instant: Date, wall: Date, timeZone: string): Date | undefined {
+  const before = fromInstantIn(zones, new Date(instant.getTime() - 3 * 3_600_000), timeZone)
+  if (!before) return undefined
+  const skipped = new Date(before.getTime() + 3 * 3_600_000)
+  const names = skipped.getTime() !== wall.getTime() &&
+    toInstantIn(zones, skipped, timeZone)?.getTime() === instant.getTime()
+  return names ? skipped : undefined
+}
+
+/**
  * The form of the iCalendar date-time values of a calendar object (draft
  * section 3.2, after RFC 5545 section 3.3.5):
  *  - `date`: DATE (`20240101`), for `showWithoutTime` without `timeZone`;
@@ -499,8 +536,9 @@ export interface RRuleToJsCalendarOptions {
  * `interval` is left out unless INTERVAL is written (RFC 8984's default is
  * 1). UNTIL becomes a LocalDateTime in the event's time zone: a date is that
  * day at midnight, a local time stays as written, and a UTC time becomes the
- * wall clock of `timeZone` (through `zones`, unless the zone is UTC). A UTC
- * UNTIL without them is reported (strict: throws) and keeps its UTC fields.
+ * wall clock of `timeZone` (through `zones`, unless the zone is UTC); in the second pass
+ * of an hour that occurs twice, the last second of that hour, which keeps the
+ * occurrences up to the instant. A UTC UNTIL without them is reported (strict: throws) and keeps its UTC fields.
  *
  * The result is a literal mapping, as the draft defines. Evaluated as
  * JSCalendar, a few rules then have other occurrences than rrule.js gives the
@@ -557,7 +595,7 @@ export function rruleToJsCalendar(
     const u = rule.until
     let wall: Date | undefined = u.value
     if (u.utc) {
-      wall = options.timeZone ? fromInstantIn(options.zones, u.value, options.timeZone) : undefined
+      wall = options.timeZone ? untilWall(options.zones, u.value, options.timeZone) : undefined
       if (!wall) {
         issues(!!options.strict, options.onWarning)(
           `A UTC UNTIL needs the event's timeZone${options.timeZone ? ' and zones' : ''} to become a local time; ` +
@@ -1002,7 +1040,7 @@ function untilToICal(until: Time, { untilForm = 'local', timeZone, zones }: JsCa
   if (until.utc) {
     // A UTC `until` (lenient): as is in UTC, else in the event's wall clock.
     if (untilForm === 'utc' || untilForm === 'zoned') return formatICal(until.value, { utc: true })
-    const wall = (timeZone ? fromInstantIn(zones, until.value, timeZone) : undefined) ?? until.value
+    const wall = (timeZone ? untilWall(zones, until.value, timeZone) : undefined) ?? until.value
     return formatICal(wall, { date: untilForm === 'date' })
   }
   const d = until.value
@@ -1215,10 +1253,18 @@ export interface RecurrenceOverridesFromICalOptions {
  * UTC or another zone, has no key, so it is reported and left out (an
  * EXDATE that only removes an RDATE needs none).
  *
+ * A local time that a time change skips is read with the offset before the
+ * change (RFC 5545 section 3.3.5). An RDATE there gets the key of its
+ * instant; an EXDATE at that instant is excluded under both local times, the
+ * skipped one and the instant's own, since either may be the id of a rule's
+ * occurrence. Equal RDATEs keep the duration one of them has.
+ *
  * A PERIOD's duration is kept as written when the period is in the event's
  * own wall clock or has no days or weeks. Otherwise its days are days of
  * another zone (RFC 5545 section 3.3.6), and it becomes the time elapsed, in
- * hours (`PT24H`). An explicit end always becomes the time elapsed.
+ * hours (`PT24H`). An explicit end always becomes the time elapsed. A
+ * PERIOD that does not end after its start is reported and loses its
+ * duration.
  *
  * A value that needs `timeZone` or `zones` and does not get them is
  * reported; its fields are then kept (and a duration is the wall-clock
@@ -1240,22 +1286,34 @@ export function recurrenceOverridesFromICal(
     return source === undefined || sameZone(source, event) ? undefined : source
   }
 
-  /** A value's key, its instant if it has one, and whether the key names that instant. */
-  const resolve = (v: Time, tzid: string | undefined, text: string) => {
+  /**
+   * A value's key, its instant if it has one, and whether the key names that
+   * instant. The key is the event's wall clock of the instant, so one instant
+   * has one key however it is written; `skipped` is its other name, when the
+   * instant follows wall clocks a time change skips.
+   */
+  const resolve = (v: Time, tzid: string | undefined, text: string): Omit<Resolved, 'text'> => {
     const source = sourceOf(v, tzid)
-    if (source === undefined) {
-      const instant = !v.date && event !== undefined ? toInstantIn(zones, v.value, event) : undefined
-      return { key: formatLocal(v.value), instant: instant?.getTime(), named: true }
-    }
-    const instant = toInstantIn(zones, v.value, source)
+    const zone = source ?? (v.date ? undefined : event)
+    const instant = zone === undefined ? undefined : toInstantIn(zones, v.value, zone)
     const wall = instant && event !== undefined ? fromInstantIn(zones, instant, event) : undefined
     if (!instant || !wall) {
-      const missing = event === undefined ? "the event's timeZone" : 'zones'
-      issue(`${text} is in ${source} and needs ${missing} to become a recurrence id; its fields are kept`)
+      if (source !== undefined) {
+        const missing = event === undefined ? "the event's timeZone" : 'zones'
+        issue(`${text} is in ${source} and needs ${missing} to become a recurrence id; its fields are kept`)
+      }
       return { key: formatLocal(v.value), instant: instant?.getTime(), named: true }
     }
     const named = toInstantIn(zones, wall, event as string)?.getTime() === instant.getTime()
-    return { key: formatLocal(wall), instant: instant.getTime(), named }
+    const skipped = skippedWall(zones, instant, wall, event as string)
+    return { key: formatLocal(wall), instant: instant.getTime(), named, skipped: skipped && formatLocal(skipped) }
+  }
+
+  /** The instant of a period's start or end, by its own form; undefined when it has none or lacks `zones`. */
+  const instantOf = (t: Time, tzid: string | undefined) => {
+    if (t.utc) return t.value
+    const zone = tzid ?? event
+    return zone === undefined ? undefined : toInstantIn(zones, t.value, zone)
   }
 
   /** The JSCalendar duration of a period. */
@@ -1270,14 +1328,28 @@ export function recurrenceOverridesFromICal(
       }
       return exactDuration(a.value, item.duration, (d) => toInstantIn(zones, d, source) as Date)
     }
-    if (!item.end) return undefined
-    const zone = a.date ? undefined : source ?? event
-    if (zone === undefined) return durationBetween(a.value, item.end.value)
-    if (!toInstantIn(zones, a.value, zone)) {
-      issue(`${item.text} is in ${zone}: zones is needed for the time elapsed; the wall-clock difference is used`)
-      return durationBetween(a.value, item.end.value)
+    const b = item.end
+    if (!b) return undefined
+    // Each end by its own form (RFC 5545 section 3.3.9): `…T090000/…T100000Z`
+    // starts in the event's zone and ends in UTC.
+    let from: Date | undefined = a.value
+    let to: Date | undefined = b.value
+    const floating = !a.utc && !b.utc && (a.date || (item.tzid ?? event) === undefined)
+    if (!floating) {
+      from = instantOf(a, item.tzid)
+      to = instantOf(b, item.tzid)
+      if (!from || !to) {
+        const missing = (item.tzid ?? event) === undefined ? "the event's timeZone" : 'zones'
+        issue(`${item.text} needs ${missing} for the time elapsed; the wall-clock difference is used`)
+        from = a.value
+        to = b.value
+      }
     }
-    return durationBetween(a.value, item.end.value, (d) => toInstantIn(zones, d, zone) as Date)
+    if (to <= from) {
+      issue(`A PERIOD must end after its start (RFC 5545 section 3.3.9): ${item.text}; its duration is left out`)
+      return undefined
+    }
+    return elapsed((to.getTime() - from.getTime()) / 1000)
   }
 
   const exdates: Resolved[] = []
@@ -1312,14 +1384,26 @@ export function recurrenceOverridesFromICal(
 
   const out: Record<string, JSCalendarPatch> = {}
   for (const e of exdates) {
-    if (e.named) out[e.key] = { excluded: true }
+    if (e.named) {
+      out[e.key] = { excluded: true }
+      // The occurrence of a rule at a skipped wall clock has that one as its id.
+      if (e.skipped !== undefined) out[e.skipped] = { excluded: true }
+    }
     // The second of two equal local times: fine if it only removes an RDATE.
     else if (!isAdded(e)) issue(`EXDATE ${second(e)}; it is left out`)
   }
   for (const r of rdates) {
     if (isExcluded(r)) continue
-    if (r.named) out[r.key] = r.patch
-    else issue(`RDATE ${second(r)}; it is left out`)
+    if (!r.named) {
+      issue(`RDATE ${second(r)}; it is left out`)
+      continue
+    }
+    // The same start again: one occurrence, with the duration either has.
+    const duration = out[r.key]?.duration
+    if (duration === undefined) out[r.key] = r.patch
+    else if (r.patch.duration !== undefined && r.patch.duration !== duration) {
+      issue(`RDATE ${r.text} is there again with the duration ${String(duration)}, which is kept`)
+    }
   }
   return Object.fromEntries(Object.keys(out).sort().map((k) => [k, out[k]]))
 }
@@ -1341,6 +1425,8 @@ interface Resolved {
   key: string
   instant?: number
   named: boolean
+  /** The skipped wall clock that also reads as the instant (RFC 5545 section 3.3.5), if any. */
+  skipped?: string
   text: string
 }
 
@@ -1392,12 +1478,12 @@ function dateItems(properties: string[], strict: boolean, issue: Issues): DateIt
           const end = item.slice(slash + 1).trim()
           if (end.startsWith('P') || end.startsWith('+P')) {
             const d = end.replace('+', '')
-            if (DURATION.test(d)) period.duration = d
-            else issue(`Invalid duration: ${end}`)
+            if (!DURATION.test(d)) issue(`Invalid duration: ${end}`)
+            else if (!/[1-9]/.test(d)) issue(`A PERIOD's duration must be positive (RFC 5545 section 3.3.9): ${item}; it is left out`)
+            else period.duration = d
           } else {
             const b = strict ? icalValue(end) : lenientTime(end, 'RDATE', issue)
-            if (b && b.value < start.value) issue(`PERIOD ends before it starts: ${item}`)
-            else if (b) period.end = b
+            if (b) period.end = b
           }
           out.push(period)
         } else {
@@ -1667,18 +1753,6 @@ function property(line: string): { name: string; params: Record<string, string>;
 const DURATION = /^P(?:\d+W|(?=\d|T\d)(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$/
 
 /**
- * The JSCalendar Duration (RFC 8984 section 1.4.6) of the time elapsed from
- * the wall clock `a` to `b`, in hours, minutes and seconds (`PT2H`, `PT24H`):
- * RFC 8984 adds such a duration as exact time, so the end instant is kept
- * whatever the event's time zone (nominal days would be added in the event's
- * wall clock). With `instant` (the UTC instant of a wall clock) it is exact
- * across a time change; without it, it is the wall-clock difference.
- */
-function durationBetween(a: Date, b: Date, instant: (d: Date) => Date = (d) => d): string {
-  return elapsed((instant(b).getTime() - instant(a).getTime()) / 1000)
-}
-
-/**
  * A Duration from the wall clock `a` as the time elapsed: its weeks and days
  * are added to the wall clock (nominal), the rest as exact time (RFC 5545
  * section 3.3.6, RFC 8984 section 1.4.6), with `instant` the UTC instant of
@@ -1692,7 +1766,12 @@ function exactDuration(a: Date, duration: string, instant: (d: Date) => Date): s
   return elapsed((instant(end).getTime() - instant(a).getTime()) / 1000 + t('H') * 3600 + t('M') * 60 + t('S'))
 }
 
-/** Seconds as a Duration of hours, minutes and seconds (`PT0S` for none). */
+/**
+ * Seconds as a JSCalendar Duration of hours, minutes and seconds (`PT2H`,
+ * `PT24H`; `PT0S` for none): RFC 8984 section 1.4.6 adds such a duration as
+ * exact time, so the end instant is kept whatever the event's time zone
+ * (nominal days would be added in the event's wall clock).
+ */
 function elapsed(seconds: number): string {
   const s = Math.max(Math.round(seconds), 0)
   const h = Math.floor(s / 3600)

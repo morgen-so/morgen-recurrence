@@ -51,7 +51,7 @@ void main() {
     final random = Random(_seed);
     for (var i = 0; i < _runs; i++) {
       // Starts around the time changes of March and of October/November
-      // 2025, on whole minutes; ends up to three days later.
+      // 2025, on whole minutes; ends from a minute to three days later.
       final from = random.nextBool() ? DateTime.utc(2025, 3, 7) : DateTime.utc(2025, 10, 20);
       final start = from.add(Duration(minutes: random.nextInt(25 * 24 * 60)));
       final source = zoneNames[random.nextInt(zoneNames.length)];
@@ -60,9 +60,9 @@ void main() {
       // The end: an explicit one, or a duration of days (added on the wall
       // clock of the source zone, RFC 5545 section 3.3.6) and exact time.
       final days = random.nextInt(3);
-      final exact = random.nextInt(24 * 60) * 60;
+      final exact = (days > 0 ? random.nextInt(24 * 60) : 1 + random.nextInt(24 * 60 - 1)) * 60;
       final useDuration = random.nextBool();
-      final explicitEnd = start.add(Duration(minutes: random.nextInt(3 * 24 * 60)));
+      final explicitEnd = start.add(Duration(minutes: 1 + random.nextInt(3 * 24 * 60 - 1)));
       final sw = _wall(start, source);
       final end = useDuration
           ? _instant(sw.add(Duration(days: days)), source).add(Duration(seconds: exact))
@@ -146,6 +146,39 @@ void main() {
         // And reading those lines gives the same overrides again.
         expect(strict(back.properties), overrides);
       });
+    }
+  });
+
+  test('a UTC UNTIL keeps the occurrences up to its instant, read and written back', () {
+    // UNTIL every 15 minutes over the days Zurich and New York change their
+    // clocks, against an occurrence at every wall clock of the same days.
+    const step = Duration(minutes: 15);
+    for (final zone in zoneNames) {
+      for (final day in [
+        DateTime.utc(2025, 3, 9),
+        DateTime.utc(2025, 3, 30),
+        DateTime.utc(2025, 10, 26),
+        DateTime.utc(2025, 11, 2)
+      ]) {
+        final from = day.subtract(const Duration(hours: 6)), to = day.add(const Duration(days: 1));
+        for (var until = from; until.isBefore(to); until = until.add(step)) {
+          final rule = rruleToJsCalendar('FREQ=DAILY;UNTIL=${_icalUtc(until)}',
+              timeZone: zone, zones: zones, strict: true)!;
+          final local = DateTime.parse('${rule['until']}Z');
+          final back = jsCalendarToRRule(rule,
+              untilForm: ICalDateForm.zoned, timeZone: zone, zones: zones, strict: true)!;
+          final written = _parseICal(RegExp(r'UNTIL=(\w+)Z').firstMatch(back)!.group(1)!);
+          for (var wall = from; wall.isBefore(to); wall = wall.add(step)) {
+            // An occurrence is at the instant of its wall clock (one a time change skips is none).
+            final instant = _instant(wall, zone);
+            if (_wall(instant, zone) != wall) continue;
+            final kept = !instant.isAfter(until);
+            final reason = '$zone UNTIL ${_fmt(until)}Z, occurrence ${_fmt(wall)}';
+            expect(!wall.isAfter(local), kept, reason: reason);
+            expect(!instant.isAfter(written), kept, reason: reason);
+          }
+        }
+      }
     }
   });
 

@@ -57,6 +57,39 @@ DateTime? _toInstantIn(TimeZones? zones, DateTime wall, String timeZone) =>
 DateTime? _fromInstantIn(TimeZones? zones, DateTime instant, String timeZone) =>
     _isUtcName(timeZone) ? instant : zones?.fromInstant(instant, timeZone);
 
+/// The local UNTIL of a UTC one: the last wall clock whose instant is not
+/// after it. That is the instant's own wall clock, except in the second pass
+/// of an hour that occurs twice: a LocalDateTime there names the first pass
+/// (RFC 8984 section 1.4.5), so the whole hour is before the instant and the
+/// result is its last second.
+DateTime? _untilWall(TimeZones? zones, DateTime instant, String timeZone) {
+  final wall = _fromInstantIn(zones, instant, timeZone);
+  final first = wall == null ? null : _toInstantIn(zones, wall, timeZone);
+  if (wall == null || first == null || !first.isBefore(instant)) return wall;
+  // toInstant(lo) is not after the instant, toInstant(hi) is: find the last such second.
+  var lo = wall, hi = wall.add(instant.difference(first));
+  while (hi.difference(lo).inSeconds > 1) {
+    final mid = lo.add(Duration(seconds: hi.difference(lo).inSeconds ~/ 2));
+    if (_toInstantIn(zones, mid, timeZone)!.isAfter(instant)) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return lo;
+}
+
+/// The other local time of an instant just after a time change that skips
+/// wall clocks: the skipped wall clock that RFC 5545 section 3.3.5 reads as
+/// this instant (with the offset before the change). Null for any other
+/// instant. Looks three hours back for the offset before.
+DateTime? _skippedWall(TimeZones? zones, DateTime instant, DateTime wall, String timeZone) {
+  const back = Duration(hours: 3);
+  final skipped = _fromInstantIn(zones, instant.subtract(back), timeZone)?.add(back);
+  if (skipped == null || skipped.isAtSameMomentAs(wall)) return null;
+  return _toInstantIn(zones, skipped, timeZone)?.isAtSameMomentAs(instant) == true ? skipped : null;
+}
+
 /// Receives what lenient conversion left out or changed.
 typedef OnWarning = void Function(String message);
 
@@ -121,8 +154,9 @@ class _Rule {
 /// `interval` is left out unless INTERVAL is written. UNTIL becomes a
 /// LocalDateTime in the event's time zone: a date is that day at midnight, a
 /// local time stays as written, and a UTC time becomes the wall clock of
-/// [timeZone] (through [zones], unless the zone is UTC). A UTC UNTIL without
-/// them is reported (strict: throws) and keeps its UTC fields.
+/// [timeZone] (through [zones], unless the zone is UTC); in the second pass
+/// of an hour that occurs twice, the last second of that hour, which keeps the
+/// occurrences up to the instant. A UTC UNTIL without them is reported (strict: throws) and keeps its UTC fields.
 ///
 /// The result is a literal mapping, as the draft defines. Evaluated as
 /// JSCalendar, a few rules then have other occurrences than rrule.js gives the
@@ -158,7 +192,7 @@ Map<String, Object?>? rruleToJsCalendar(String rrule,
   final until = rule.until;
   var untilWall = until?.value;
   if (until != null && until.utc) {
-    untilWall = timeZone == null ? null : _fromInstantIn(zones, until.value, timeZone);
+    untilWall = timeZone == null ? null : _untilWall(zones, until.value, timeZone);
     if (untilWall == null) {
       issue("A UTC UNTIL needs the event's timeZone${timeZone == null ? '' : ' and zones'} to "
           'become a local time; its UTC fields are kept: $rrule');
@@ -804,7 +838,7 @@ String _untilToICal(_Time until, ICalDateForm form, String? timeZone, TimeZones?
       return _formatICal(until.value, utc: true);
     }
     final wall =
-        (timeZone == null ? null : _fromInstantIn(zones, until.value, timeZone)) ?? until.value;
+        (timeZone == null ? null : _untilWall(zones, until.value, timeZone)) ?? until.value;
     return _formatICal(wall, date: form == ICalDateForm.date);
   }
   final d = until.value;
@@ -931,10 +965,18 @@ List<String> _lines(String text) => [
 /// UTC or another zone, has no key, so it is reported and left out (an
 /// EXDATE that only removes an RDATE needs none).
 ///
+/// A local time that a time change skips is read with the offset before the
+/// change (RFC 5545 section 3.3.5). An RDATE there gets the key of its
+/// instant; an EXDATE at that instant is excluded under both local times, the
+/// skipped one and the instant's own, since either may be the id of a rule's
+/// occurrence. Equal RDATEs keep the duration one of them has.
+///
 /// A PERIOD's duration is kept as written when the period is in the event's
 /// own wall clock or has no days or weeks. Otherwise its days are days of
 /// another zone (RFC 5545 section 3.3.6), and it becomes the time elapsed,
-/// in hours (`PT24H`). An explicit end always becomes the time elapsed.
+/// in hours (`PT24H`). An explicit end always becomes the time elapsed. A
+/// PERIOD that does not end after its start is reported and loses its
+/// duration.
 ///
 /// A value that needs [timeZone] or [zones] and does not get them is
 /// reported; its fields are then kept (and a duration is the wall-clock
@@ -954,42 +996,53 @@ Map<String, Map<String, Object?>> recurrenceOverridesFromICal(Iterable<String> p
     return source == null || _sameZone(source, event) ? null : source;
   }
 
-  // A value's key, its instant if it has one, and whether the key names that instant.
+  // A value's key, its instant if it has one, and whether the key names that
+  // instant. The key is the event's wall clock of the instant, so one instant
+  // has one key however it is written; `skipped` is its other name, when the
+  // instant follows wall clocks a time change skips.
   _Resolved resolve(_DateItem item) {
     final v = item.start;
     final source = sourceOf(v, item.tzid);
-    if (source == null) {
-      final instant = !v.date && event != null ? _toInstantIn(zones, v.value, event) : null;
-      return (
-        key: _formatLocal(v.value),
-        instant: instant?.millisecondsSinceEpoch,
-        named: true,
-        text: item.text
-      );
-    }
-    final instant = _toInstantIn(zones, v.value, source);
+    final zone = source ?? (v.date ? null : event);
+    final instant = zone == null ? null : _toInstantIn(zones, v.value, zone);
     final wall = instant != null && event != null ? _fromInstantIn(zones, instant, event) : null;
     if (instant == null || wall == null) {
-      final missing = event == null ? "the event's timeZone" : 'zones';
-      issue('${item.text} is in $source and needs $missing to become a recurrence id; '
-          'its fields are kept');
+      if (source != null) {
+        final missing = event == null ? "the event's timeZone" : 'zones';
+        issue('${item.text} is in $source and needs $missing to become a recurrence id; '
+            'its fields are kept');
+      }
       return (
         key: _formatLocal(v.value),
         instant: instant?.millisecondsSinceEpoch,
         named: true,
+        skipped: null,
         text: item.text
       );
     }
-    final at = instant.millisecondsSinceEpoch;
-    final named = _toInstantIn(zones, wall, event!)?.millisecondsSinceEpoch == at;
-    return (key: _formatLocal(wall), instant: at, named: named, text: item.text);
+    final skipped = _skippedWall(zones, instant, wall, event!);
+    return (
+      key: _formatLocal(wall),
+      instant: instant.millisecondsSinceEpoch,
+      named: _toInstantIn(zones, wall, event)?.isAtSameMomentAs(instant) == true,
+      skipped: skipped == null ? null : _formatLocal(skipped),
+      text: item.text
+    );
+  }
+
+  // The instant of a period's start or end, by its own form; null when it
+  // has none or lacks `zones`.
+  DateTime? instantOf(_Time t, String? tzid) {
+    if (t.utc) return t.value;
+    final zone = tzid ?? event;
+    return zone == null ? null : _toInstantIn(zones, t.value, zone);
   }
 
   // The JSCalendar duration of a period.
   String? durationOf(_DateItem item) {
     final a = item.start;
     final source = sourceOf(a, item.tzid);
-    final duration = item.duration, end = item.end;
+    final duration = item.duration, b = item.end;
     if (duration != null) {
       if (source == null || !RegExp('[DW]').hasMatch(duration)) return duration;
       if (_toInstantIn(zones, a.value, source) == null) {
@@ -999,15 +1052,28 @@ Map<String, Map<String, Object?>> recurrenceOverridesFromICal(Iterable<String> p
       }
       return _exactDuration(a.value, duration, (d) => _toInstantIn(zones, d, source)!);
     }
-    if (end == null) return null;
-    final zone = a.date ? null : (source ?? event);
-    if (zone == null) return _durationBetween(a.value, end.value);
-    if (_toInstantIn(zones, a.value, zone) == null) {
-      issue('${item.text} is in $zone: zones is needed for the time elapsed; the wall-clock '
-          'difference is used');
-      return _durationBetween(a.value, end.value);
+    if (b == null) return null;
+    // Each end by its own form (RFC 5545 section 3.3.9): `…T090000/…T100000Z`
+    // starts in the event's zone and ends in UTC.
+    DateTime? from = a.value, to = b.value;
+    final floating = !a.utc && !b.utc && (a.date || (item.tzid ?? event) == null);
+    if (!floating) {
+      from = instantOf(a, item.tzid);
+      to = instantOf(b, item.tzid);
+      if (from == null || to == null) {
+        final missing = (item.tzid ?? event) == null ? "the event's timeZone" : 'zones';
+        issue('${item.text} needs $missing for the time elapsed; the wall-clock difference is '
+            'used');
+        from = a.value;
+        to = b.value;
+      }
     }
-    return _durationBetween(a.value, end.value, (d) => _toInstantIn(zones, d, zone)!);
+    if (!to.isAfter(from)) {
+      issue('A PERIOD must end after its start (RFC 5545 section 3.3.9): ${item.text}; its '
+          'duration is left out');
+      return null;
+    }
+    return _elapsed(to.difference(from).inSeconds);
   }
 
   final exdates = <_Resolved>[], rdates = <_Resolved>[];
@@ -1049,6 +1115,9 @@ Map<String, Map<String, Object?>> recurrenceOverridesFromICal(Iterable<String> p
   for (final e in exdates) {
     if (e.named) {
       out[e.key] = {'excluded': true};
+      // The occurrence of a rule at a skipped wall clock has that one as its id.
+      final skipped = e.skipped;
+      if (skipped != null) out[skipped] = {'excluded': true};
     } else if (!isAdded(e)) {
       // The second of two equal local times: fine if it only removes an RDATE.
       issue('EXDATE ${second(e)}; it is left out');
@@ -1057,10 +1126,16 @@ Map<String, Map<String, Object?>> recurrenceOverridesFromICal(Iterable<String> p
   for (var i = 0; i < rdates.length; i++) {
     final r = rdates[i];
     if (isExcluded(r)) continue;
-    if (r.named) {
-      out[r.key] = patches[i];
-    } else {
+    if (!r.named) {
       issue('RDATE ${second(r)}; it is left out');
+      continue;
+    }
+    // The same start again: one occurrence, with the duration either has.
+    final duration = out[r.key]?['duration'], again = patches[i]['duration'];
+    if (duration == null) {
+      out[r.key] = patches[i];
+    } else if (again != null && again != duration) {
+      issue('RDATE ${r.text} is there again with the duration $duration, which is kept');
     }
   }
   return {for (final k in out.keys.toList()..sort()) k: out[k]!};
@@ -1077,9 +1152,10 @@ typedef _DateItem = ({
   String text
 });
 
-/// A value with its key, its instant if known, and whether the key names
-/// that instant.
-typedef _Resolved = ({String key, int? instant, bool named, String text});
+/// A value with its key, its instant if known, whether the key names that
+/// instant, and the skipped wall clock that also reads as the instant (RFC
+/// 5545 section 3.3.5), if any.
+typedef _Resolved = ({String key, int? instant, bool named, String? skipped, String text});
 
 /// The values of EXDATE and RDATE lines; what cannot be read is reported and
 /// left out.
@@ -1137,18 +1213,16 @@ List<_DateItem> _dateItems(Iterable<String> properties, bool strict, _Issues iss
           _Time? endTime;
           if (end.startsWith('P') || end.startsWith('+P')) {
             final d = end.replaceFirst('+', '');
-            if (_duration.hasMatch(d)) {
-              duration = d;
-            } else {
+            if (!_duration.hasMatch(d)) {
               issue('Invalid duration: $end');
+            } else if (!RegExp('[1-9]').hasMatch(d)) {
+              issue("A PERIOD's duration must be positive (RFC 5545 section 3.3.9): $item; "
+                  'it is left out');
+            } else {
+              duration = d;
             }
           } else {
-            final b = strict ? _icalValue(end) : _lenientTime(end, 'RDATE', issue);
-            if (b != null && b.value.isBefore(start.value)) {
-              issue('PERIOD ends before it starts: $item');
-            } else {
-              endTime = b;
-            }
+            endTime = strict ? _icalValue(end) : _lenientTime(end, 'RDATE', issue);
           }
           out.add((
             exdate: false,
@@ -1432,17 +1506,6 @@ String _paramValue(String v) => RegExp(r'[;:,]').hasMatch(v) ? '"$v"' : v;
 
 final _duration = RegExp(r'^P(?:\d+W|(?=\d|T\d)(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$');
 
-/// The JSCalendar Duration (RFC 8984 section 1.4.6) of the time elapsed from
-/// the wall clock [a] to [b], in hours, minutes and seconds (`PT2H`, `PT24H`):
-/// RFC 8984 adds such a duration as exact time, so the end instant is kept
-/// whatever the event's time zone (nominal days would be added in the
-/// event's wall clock). With [instant] (the UTC instant of a wall clock) it is
-/// exact across a time change; without it, it is the wall-clock difference.
-String _durationBetween(DateTime a, DateTime b, [DateTime Function(DateTime)? instant]) {
-  final at = instant ?? (DateTime d) => d;
-  return _elapsed(at(b).difference(at(a)).inSeconds);
-}
-
 /// A Duration from the wall clock [a] as the time elapsed: its weeks and days
 /// are added to the wall clock (nominal), the rest as exact time (RFC 5545
 /// section 3.3.6, RFC 8984 section 1.4.6), with [instant] the UTC instant of
@@ -1459,7 +1522,10 @@ String _exactDuration(DateTime a, String duration, DateTime Function(DateTime) i
       n(time, 'S'));
 }
 
-/// Seconds as a Duration of hours, minutes and seconds (`PT0S` for none).
+/// Seconds as a JSCalendar Duration of hours, minutes and seconds (`PT2H`,
+/// `PT24H`; `PT0S` for none): RFC 8984 section 1.4.6 adds such a duration as
+/// exact time, so the end instant is kept whatever the event's time zone
+/// (nominal days would be added in the event's wall clock).
 String _elapsed(int seconds) {
   final s = seconds < 0 ? 0 : seconds;
   final h = s ~/ 3600, m = s % 3600 ~/ 60, sec = s % 60;

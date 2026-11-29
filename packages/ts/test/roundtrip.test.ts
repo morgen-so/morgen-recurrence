@@ -2,7 +2,13 @@
 // as UTC instants (the Dart package runs the same properties in
 // packages/dart/test/roundtrip_test.dart). The corpus round trips of rules
 // are in conformance.test.ts.
-import { ICalDateForm, recurrenceOverridesFromICal, recurrenceOverridesToICal } from '../src/index'
+import {
+  ICalDateForm,
+  jsCalendarToRRule,
+  recurrenceOverridesFromICal,
+  recurrenceOverridesToICal,
+  rruleToJsCalendar,
+} from '../src/index'
 import { representable, ZONE_NAMES, zones } from './zones'
 
 /** A small seeded generator (mulberry32), so a failure can be replayed. */
@@ -57,7 +63,7 @@ describe('RDATE periods keep their start and end instants', () => {
   const int = (n: number) => Math.floor(next() * n)
   for (let i = 0; i < RUNS; i++) {
     // Starts around the time changes of March and of October/November 2025,
-    // on whole minutes; ends up to three days later.
+    // on whole minutes; ends from a minute to three days later.
     const from = next() < 0.5 ? Date.UTC(2025, 2, 7) : Date.UTC(2025, 9, 20)
     const start = from + int(25 * 24 * 60) * MINUTE
     const source = ZONE_NAMES[int(ZONE_NAMES.length)]
@@ -66,12 +72,12 @@ describe('RDATE periods keep their start and end instants', () => {
     // The end: an explicit one, or a duration of days (added on the wall
     // clock of the source zone, RFC 5545 section 3.3.6) and exact time.
     const days = int(3)
-    const exact = int(24 * 60) * 60
+    const exact = (days ? int(24 * 60) : 1 + int(24 * 60 - 1)) * 60
     const useDuration = next() < 0.5
     const sw = wallOf(start, source)
     const end = useDuration
       ? instantOf(new Date(sw.getTime() + days * DAY), source) + exact * 1000
-      : start + int(3 * 24 * 60) * MINUTE
+      : start + (1 + int(3 * 24 * 60 - 1)) * MINUTE
     const ew = wallOf(end, source)
     // A wall clock that does not name its instant cannot be written: leave it out.
     if (instantOf(sw, source) !== start || (!useDuration && instantOf(ew, source) !== end)) continue
@@ -140,6 +146,30 @@ describe('EXDATE and RDATE sets keep their instants through a round trip', () =>
       // And reading those lines gives the same overrides again.
       expect(recurrenceOverridesFromICal(back.properties, { ...options, strict: true })).toEqual(overrides)
     })
+  }
+})
+
+it('a UTC UNTIL keeps the occurrences up to its instant, read and written back', () => {
+  // UNTIL every 15 minutes over the days Zurich and New York change their
+  // clocks, against an occurrence at every wall clock of the same days.
+  for (const zone of ZONE_NAMES) {
+    for (const day of [Date.UTC(2025, 2, 9), Date.UTC(2025, 2, 30), Date.UTC(2025, 9, 26), Date.UTC(2025, 10, 2)]) {
+      for (let until = day - 6 * 3_600_000; until < day + DAY; until += 15 * MINUTE) {
+        const options = { timeZone: zone, zones, strict: true }
+        const rule = rruleToJsCalendar(`FREQ=DAILY;UNTIL=${icalUtc(until)}`, options)!
+        const local = new Date(`${rule.until}Z`).getTime()
+        const back = jsCalendarToRRule(rule, { ...options, untilForm: 'zoned' })!
+        const written = parseICal(/UNTIL=(\w+)Z/.exec(back)![1]).getTime()
+        for (let wall = day - 6 * 3_600_000; wall < day + DAY; wall += 15 * MINUTE) {
+          // An occurrence is at the instant of its wall clock (one a time change skips is none).
+          const instant = instantOf(new Date(wall), zone)
+          if (wallOf(instant, zone).getTime() !== wall) continue
+          const expected = { zone, until: iso(until), wall: iso(wall), kept: instant <= until }
+          expect({ ...expected, kept: wall <= local }).toEqual(expected)
+          expect({ ...expected, kept: instant <= written }).toEqual(expected)
+        }
+      }
+    }
   }
 })
 

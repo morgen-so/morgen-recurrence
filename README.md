@@ -292,6 +292,16 @@ Every function also takes `strict` and `onWarning` (below).
   clock of `timeZone`. Back, it takes the form of the event's DTSTART (`form`
   / `untilForm`: `date`, `local`, `utc`, or `zoned`, which converts to UTC as
   RFC 5545 requires).
+  - The local time keeps the occurrences up to the UTC instant. In an hour
+    that occurs twice, a local time names the first pass (RFC 8984 section
+    1.4.5), so an UNTIL in the second pass becomes the last second of that
+    hour: for Zurich, `UNTIL=20251026T013000Z` is the second 02:30 and
+    becomes `2025-10-26T02:59:59`, which keeps an occurrence at 02:45
+    (`00:45Z`). Written back it is `UNTIL=20251026T005959Z`, with the same
+    occurrences.
+  - A stored `until` at a local time that a time change skips is written as
+    RFC 5545 section 3.3.5 reads it (02:30 on March 30 in Zurich is
+    `01:30Z`). That is right when the rule's own time is the skipped one.
 - **Implicit properties.** RFC 8984 section 4.3.3.1 (step 3) adds properties
   that RFC 5545 implementations such as rrule.js do not. So a literal mapping
   can change the occurrences of a few rules: `FREQ=YEARLY;BYMONTHDAY=15` is the
@@ -333,7 +343,9 @@ Every function also takes `strict` and `onWarning` (below).
   - A UTC value has its instant, a value with a TZID gets it from `zones`,
     and a value without a zone is in the event's wall clock. An EXDATE
     removes the RDATEs of its instant, and the same instant twice is one
-    RDATE, whatever zones the values are written in.
+    RDATE, whatever zones the values are written in. When one of two equal
+    RDATEs is a PERIOD, its duration is kept, in either order; two different
+    durations for one start are reported, and the first is kept.
   - A key is a local time in the event's zone, and it names one instant: of
     a local time that occurs twice (when clocks go back), the first (RFC
     8984 section 1.4.5). The second one has no key. In Zurich on October 26,
@@ -342,6 +354,15 @@ Every function also takes `strict` and `onWarning` (below).
     written. It is left out with a warning (strict mode throws), so a round
     trip never moves or restores an occurrence. An EXDATE that only removes
     an RDATE of the same instant needs no key and is fine.
+  - A local time that a time change skips is read with the offset before the
+    change (RFC 5545 section 3.3.5): in Zurich on March 30, 2025, 02:30 is
+    `01:30Z`, which is 03:30. An RDATE there gets the key of its instant,
+    `2025-03-30T03:30:00`, however it is written. An EXDATE at that instant
+    is excluded under both names, `…T02:30:00` and `…T03:30:00`, because the
+    occurrence of a rule at 02:30 has the first as its id and the occurrence
+    of a rule at 03:30 the second. The key that matches no occurrence
+    excludes nothing. This needs `zones`; without it, a value in the event's
+    own zone keeps its fields.
   - A PERIOD's duration is kept as written when the period is in the event's
     own wall clock (`TZID=Europe/Zurich:20250329T090000/P1D` in a Zurich
     event stays `P1D`), or has no days or weeks. Otherwise its days are days
@@ -349,7 +370,12 @@ Every function also takes `strict` and `onWarning` (below).
     the event's zone, so the duration becomes the time elapsed, in hours:
     for a Zurich event, `20250329T110000Z/P1D` is `PT24H` (12:00 Saturday to
     13:00 Sunday). An explicit end always becomes the time elapsed: in
-    Europe/Zurich, `20250330T013000/20250330T033000` is `PT1H`.
+    Europe/Zurich, `20250330T013000/20250330T033000` is `PT1H`. The start
+    and the end are each read by their own form: for a Zurich event,
+    `20250106T090000/20250106T100000Z` starts at `08:00Z` and is `PT2H`.
+  - A PERIOD must end after its start (RFC 5545 section 3.3.9). A zero
+    duration, or an end at or before the start, is reported; lenient mode
+    then keeps the start as a plain RDATE.
   - Back, an excluded patch is an EXDATE and `{}` is an RDATE. A duration-only
     patch is an RDATE PERIOD only when `isOccurrence` says the rule does not
     generate that date. Without `isOccurrence`, it is a plain RDATE and an
@@ -405,6 +431,8 @@ Tests:
   - 2,000 RDATE periods around the time changes, in UTC and two zones, with
     an end or a duration in days and hours, read into an event in another
     zone, keep their start and end instants;
+  - a UTC UNTIL at every quarter hour of the four days with a time change
+    keeps exactly the occurrences up to its instant, read and written back;
   - 1,000 sets of UTC RDATEs and EXDATEs around the repeated hour are read,
     written back and resolved to instants again: every added or excluded
     instant that has a key comes back, and no other;
@@ -500,6 +528,37 @@ const r = recurrenceFromICal(lines, options)
 const recurrenceRules = r.recurrenceRules.length ? r.recurrenceRules : null
 ```
 
+**Warnings and saving.** In lenient mode, a warning means the result is
+not all of the input. Three kinds matter before saving:
+
+- a value was left out: an RDATE or EXDATE at the second of two equal local
+  times, or a value that cannot be read;
+- a value was kept without conversion: a UTC UNTIL, EXDATE or RDATE, when
+  `timeZone` or `zones` is missing, keeps its UTC clock fields as if they
+  were local;
+- a part of a rule was left out or changed.
+
+Desktop and Kai store an empty override map as `null`, which deletes the
+stored overrides. If the only RDATE of an event was left out, saving that
+result, or writing it back to the provider, removes the occurrence for
+good. So when a recurrence is read with warnings, keep what is stored and
+skip the recurrence write:
+
+```ts
+/** A recurrence that is safe to save, or null when a warning says a part was left out or not converted. */
+function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
+  let warned = false
+  const recurrence = recurrenceFromICal(lines, {
+    ...options,
+    onWarning: (message) => {
+      warned = true
+      onWarning(message)
+    },
+  })
+  return warned ? null : recurrence
+}
+```
+
 **The integration service's write validator.** It accepts less than RFC
 8984 allows and the library gives: no `count: 0`, `nthOfPeriod` only 1 to 4
 or -1 (not a fifth Monday), `byYearDay` only up to 366 (not Hebrew day 370),
@@ -576,6 +635,13 @@ object built on its time zone library, which also maps other zone names
 so compare against all of them (`isUtc` below) when choosing the `form`, or
 it gives `zoned` and `EXDATE;TZID=UTC:…` instead of `EXDATE:…Z`. See the
 adapter below.
+
+**Mobile's time zone adapter.** `TZDateTime(location, …)` of Dart's
+`timezone` package (checked with 0.11.2) gives the second of two equal
+local times: 02:30 on October 26, 2025 in Zurich is `01:30Z`. Used directly
+as `toInstant`, it makes the library leave out the first 02:30 and accept
+the second. The Dart package's README has an adapter that gives the first,
+and the values to test it with.
 
 **Mobile's product rules.** The Dart `jsCalendarToRRule` can replace Morgen
 Assist's own serializer, and these checks stay where they are, run on the
@@ -676,6 +742,9 @@ Also different, by design:
   (`PT24H`), which keeps the end in the event's zone.
 - A value at the second of two equal local times (when clocks go back) is
   left out with a warning, as no recurrence id names it.
+- A UTC UNTIL in the second pass of such an hour becomes the hour's last
+  second, and an EXDATE at a skipped local time is excluded under both of
+  its names.
 
 ## Performance
 

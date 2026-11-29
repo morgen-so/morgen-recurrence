@@ -3,7 +3,8 @@
 // `npm run typecheck` compiles.
 import * as fs from 'fs'
 import * as path from 'path'
-import { recurrenceLines, ruleForWrite, warnings } from '../examples/caller-adapters'
+import { recurrenceLines, recurrenceToSave, ruleForWrite, warnings } from '../examples/caller-adapters'
+import { zones } from './zones'
 
 it('the README adapters are the compiled examples', () => {
   const readme = fs.readFileSync(path.join(__dirname, '../../../README.md'), 'utf8')
@@ -37,4 +38,17 @@ it('a rule the integration service rejects is not written', () => {
   expect(ruleForWrite({ ...fifth, byDay: [...fifth.byDay] }, validate)).toBeNull()
   expect(warnings).toEqual(['Rule not written: byDay[i].nthOfPeriod must be an integer in [1, 2, 3, 4, -1]'])
   expect(ruleForWrite({ frequency: 'monthly', byDay: [{ day: 'mo', nthOfPeriod: -1 }] }, validate)).not.toBeNull()
+})
+
+it('a recurrence read with a warning is not saved', () => {
+  const options = { timeZone: 'Europe/Zurich', zones }
+  // The only RDATE is the second 02:30 of October 26, 2025: left out, so the overrides would be empty.
+  warnings.length = 0
+  expect(recurrenceToSave(['RDATE:20251026T013000Z'], options)).toBeNull()
+  expect(warnings).toHaveLength(1)
+  expect(recurrenceToSave(['RDATE:20251026T003000Z'], options)?.recurrenceOverrides).toEqual({
+    '2025-10-26T02:30:00': {},
+  })
+  // Without the event's zone, a UTC value keeps its fields: also not saved.
+  expect(recurrenceToSave(['EXDATE:20250105T090000Z'], {})).toBeNull()
 })
