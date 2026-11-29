@@ -51,4 +51,12 @@ it('a recurrence read with a warning is not saved', () => {
   })
   // Without the event's zone, a UTC value keeps its fields: also not saved.
   expect(recurrenceToSave(['EXDATE:20250105T090000Z'], {})).toBeNull()
+  // Morgen stores no EXRULE and no hourly rule: writing the rest back would add occurrences.
+  warnings.length = 0
+  expect(recurrenceToSave(['RRULE:FREQ=DAILY', 'EXRULE:FREQ=WEEKLY;BYDAY=SU'], options)).toBeNull()
+  expect(recurrenceToSave(['RRULE:FREQ=HOURLY'], options)).toBeNull()
+  expect(warnings).toEqual([])
+  expect(recurrenceToSave(['RRULE:FREQ=DAILY'], options)?.recurrenceRules).toEqual([
+    { '@type': 'RecurrenceRule', frequency: 'daily', interval: 1 },
+  ])
 })

@@ -150,7 +150,12 @@ function recurrenceRulesOrNull(lines: string[], options: RecurrenceFromICalOptio
 
 // --- README: "Warnings and saving". -------------------------------------------
 
-/** A recurrence that is safe to save, or null when a warning says a part was left out or not converted. */
+/**
+ * A recurrence as Morgen stores it, or null when what is stored would not be
+ * all of the input: a warning says a part was left out or not converted,
+ * there is an EXRULE (Morgen stores no `excludedRecurrenceRules`), or a rule
+ * is one Morgen cannot store.
+ */
 function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
   let warned = false
   const recurrence = recurrenceFromICal(lines, {
@@ -160,7 +165,11 @@ function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
       onWarning(message)
     },
   })
-  return warned ? null : recurrence
+  const rules = recurrence.recurrenceRules.flatMap((rule) => toMorgenRule(rule) ?? [])
+  if (warned || recurrence.excludedRecurrenceRules.length || rules.length < recurrence.recurrenceRules.length) {
+    return null
+  }
+  return { recurrenceRules: rules, recurrenceOverrides: recurrence.recurrenceOverrides }
 }
 
 // --- README: "Replacing the ical.ts converters". -----------------------------
@@ -184,11 +193,12 @@ function recurrenceLines(
   overrides: Record<string, unknown> | null | undefined,
   allDay: boolean,
   tz: string | null | undefined,
-  isOccurrence?: (recurrenceId: Date) => boolean
+  isOccurrence?: (recurrenceId: Date) => boolean,
+  start?: Date
 ) {
   return recurrenceToICal(
     { recurrenceRules: (rules ?? []).map((r) => fromMorgenRule(r, onWarning)), recurrenceOverrides: overrides },
-    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, onWarning }
+    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, start, onWarning }
   )
 }
 

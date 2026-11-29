@@ -299,9 +299,16 @@ Every function also takes `strict` and `onWarning` (below).
     becomes `2025-10-26T02:59:59`, which keeps an occurrence at 02:45
     (`00:45Z`). Written back it is `UNTIL=20251026T005959Z`, with the same
     occurrences.
-  - A stored `until` at a local time that a time change skips is written as
-    RFC 5545 section 3.3.5 reads it (02:30 on March 30 in Zurich is
-    `01:30Z`). That is right when the rule's own time is the skipped one.
+  - A stored `until` at a local time that a time change skips (02:30 on
+    March 30, 2025 in Zurich) has no exact UTC form for every rule: RFC 5545
+    section 3.3.5 reads it as `01:30Z`, which is 03:30, so a rule at 03:15
+    would get one more occurrence. With `start`, the library knows the time
+    of the occurrences (of a rule without BYHOUR, BYMINUTE or BYSECOND, daily
+    or less frequent) and writes the last second before the change,
+    `UNTIL=20250330T005959Z`, unless the start's own time is skipped too and
+    not after `until` (a rule at 02:30). Without `start`, it writes
+    `01:30Z`. Reading has no `start`: a UTC UNTIL just after a skipped hour
+    keeps a rule's occurrence at a skipped local time before it.
 - **Implicit properties.** RFC 8984 section 4.3.3.1 (step 3) adds properties
   that RFC 5545 implementations such as rrule.js do not. So a literal mapping
   can change the occurrences of a few rules: `FREQ=YEARLY;BYMONTHDAY=15` is the
@@ -344,8 +351,9 @@ Every function also takes `strict` and `onWarning` (below).
     and a value without a zone is in the event's wall clock. An EXDATE
     removes the RDATEs of its instant, and the same instant twice is one
     RDATE, whatever zones the values are written in. When one of two equal
-    RDATEs is a PERIOD, its duration is kept, in either order; two different
-    durations for one start are reported, and the first is kept.
+    RDATEs is a PERIOD, its duration is kept, in either order. Two PERIODs
+    of one start with different ends are reported, and the first is kept;
+    `PT1H`, `PT60M` and an explicit end an hour later are the same.
   - A key is a local time in the event's zone, and it names one instant: of
     a local time that occurs twice (when clocks go back), the first (RFC
     8984 section 1.4.5). The second one has no key. In Zurich on October 26,
@@ -362,7 +370,10 @@ Every function also takes `strict` and `onWarning` (below).
     occurrence of a rule at 02:30 has the first as its id and the occurrence
     of a rule at 03:30 the second. The key that matches no occurrence
     excludes nothing. This needs `zones`; without it, a value in the event's
-    own zone keeps its fields.
+    own zone keeps its fields. The skipped name is found for a change of up
+    to a day (Apia skipped December 30, 2011). A PERIOD that starts at a
+    skipped local time counts its days from the start as written, so
+    `TZID=Europe/Zurich:20250330T023000/P1D` is `PT23H` in every event zone.
   - A PERIOD's duration is kept as written when the period is in the event's
     own wall clock (`TZID=Europe/Zurich:20250329T090000/P1D` in a Zurich
     event stays `P1D`), or has no days or weeks. Otherwise its days are days
@@ -541,11 +552,24 @@ not all of the input. Three kinds matter before saving:
 Desktop and Kai store an empty override map as `null`, which deletes the
 stored overrides. If the only RDATE of an event was left out, saving that
 result, or writing it back to the provider, removes the occurrence for
-good. So when a recurrence is read with warnings, keep what is stored and
-skip the recurrence write:
+good.
+
+A part can also be lost after the conversion, without a warning, because
+the stored schema holds less than the library returns. Desktop, Kai and the
+integration service keep `recurrenceRules` and `recurrenceOverrides` only,
+so an EXRULE (`excludedRecurrenceRules`) is not stored: a daily rule with an
+EXRULE for Sundays would be written back as `RRULE:FREQ=DAILY`, with every
+Sunday. `toMorgenRule` drops an hourly rule in the same way. So check what
+is left after the conversion to the stored schema, and when a part is
+missing, keep what is stored and skip the recurrence write:
 
 ```ts
-/** A recurrence that is safe to save, or null when a warning says a part was left out or not converted. */
+/**
+ * A recurrence as Morgen stores it, or null when what is stored would not be
+ * all of the input: a warning says a part was left out or not converted,
+ * there is an EXRULE (Morgen stores no `excludedRecurrenceRules`), or a rule
+ * is one Morgen cannot store.
+ */
 function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
   let warned = false
   const recurrence = recurrenceFromICal(lines, {
@@ -555,9 +579,16 @@ function recurrenceToSave(lines: string[], options: RecurrenceFromICalOptions) {
       onWarning(message)
     },
   })
-  return warned ? null : recurrence
+  const rules = recurrence.recurrenceRules.flatMap((rule) => toMorgenRule(rule) ?? [])
+  if (warned || recurrence.excludedRecurrenceRules.length || rules.length < recurrence.recurrenceRules.length) {
+    return null
+  }
+  return { recurrenceRules: rules, recurrenceOverrides: recurrence.recurrenceOverrides }
 }
 ```
+
+The integration service does the same with `toIntegrationRule` and its
+write validator (`ruleForWrite` below).
 
 **The integration service's write validator.** It accepts less than RFC
 8984 allows and the library gives: no `count: 0`, `nthOfPeriod` only 1 to 4
@@ -641,7 +672,9 @@ adapter below.
 local times: 02:30 on October 26, 2025 in Zurich is `01:30Z`. Used directly
 as `toInstant`, it makes the library leave out the first 02:30 and accept
 the second. The Dart package's README has an adapter that gives the first,
-and the values to test it with.
+and the values to test it with. The Dart package's `recurrenceFromICal`
+also returns `excludedRecurrenceRules`, so the check above applies there
+too.
 
 **Mobile's product rules.** The Dart `jsCalendarToRRule` can replace Morgen
 Assist's own serializer, and these checks stay where they are, run on the
@@ -699,11 +732,12 @@ function recurrenceLines(
   overrides: Record<string, unknown> | null | undefined,
   allDay: boolean,
   tz: string | null | undefined,
-  isOccurrence?: (recurrenceId: Date) => boolean
+  isOccurrence?: (recurrenceId: Date) => boolean,
+  start?: Date
 ) {
   return recurrenceToICal(
     { recurrenceRules: (rules ?? []).map((r) => fromMorgenRule(r, onWarning)), recurrenceOverrides: overrides },
-    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, onWarning }
+    { form: form(allDay, tz), timeZone: tz, zones, isOccurrence, start, onWarning }
   )
 }
 ```
@@ -711,7 +745,7 @@ function recurrenceLines(
 | old | new |
 |---|---|
 | `iCalendarRecurrencesToJSCalendar(lines, tz)` | `recurrenceFromICal(lines, { timeZone: tz, zones, onWarning })`, then `toMorgenRule` on each rule |
-| `jsCalendarToICalendarRecurrences(rules, overrides, allDay, tz)` | `recurrenceLines(rules, overrides, allDay, tz, isOccurrence)`; `.properties` are the lines, `.overrides` the instances to write separately |
+| `jsCalendarToICalendarRecurrences(rules, overrides, allDay, tz)` | `recurrenceLines(rules, overrides, allDay, tz, isOccurrence, start)`; `.properties` are the lines, `.overrides` the instances to write separately |
 | `iCalRecurrenceRuleToJSCalendarRecurrenceRule(rrule, tz)` | `toMorgenRule(rruleToJsCalendar(rrule, { timeZone: tz, zones, onWarning }))` |
 | `jsCalendarRecurrenceRuleToICalRecurrenceRule(rule, allDay, tz)` | `'RRULE:' + jsCalendarToRRule(fromMorgenRule(rule, onWarning), { untilForm: form(allDay, tz), timeZone: tz, zones })` |
 

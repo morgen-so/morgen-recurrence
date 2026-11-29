@@ -42,15 +42,16 @@ DateTime fromInstant(DateTime instant, String zone) {
 }
 
 DateTime toInstant(DateTime wall, String zone) {
-  final location = tz.getLocation(zone);
-  // TZDateTime gives the second of two equal local times; the first has the
-  // offset of some hours before.
-  final local = tz.TZDateTime(
-      location, wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second);
-  final later = DateTime.fromMillisecondsSinceEpoch(local.millisecondsSinceEpoch, isUtc: true);
-  final before = tz.TZDateTime.from(later.subtract(const Duration(hours: 3)), location);
-  final earlier = wall.subtract(before.timeZoneOffset);
-  return fromInstant(earlier, zone) == wall ? earlier : later;
+  // The first instant with this wall clock, among the zone's offsets.
+  final instants = [
+    for (final z in tz.getLocation(zone).zones) wall.subtract(z.offset)
+  ].where((i) => fromInstant(i, zone) == wall).toList()
+    ..sort();
+  if (instants.isNotEmpty) return instants.first;
+  // A wall clock that a time change skips: TZDateTime reads it with the offset before.
+  final t = tz.TZDateTime(tz.getLocation(zone), wall.year, wall.month, wall.day, wall.hour,
+      wall.minute, wall.second);
+  return DateTime.fromMillisecondsSinceEpoch(t.millisecondsSinceEpoch, isUtc: true);
 }
 
 const zones = TimeZones(toInstant: toInstant, fromInstant: fromInstant);
@@ -59,11 +60,14 @@ const zones = TimeZones(toInstant: toInstant, fromInstant: fromInstant);
 This package does not depend on `timezone`, so the adapter is not part of
 its tests: test it in the app. In Europe/Zurich, `toInstant` of
 `2025-10-26T02:30:00` is `00:30Z` (not `01:30Z`), and of the skipped
-`2025-03-30T02:30:00` it is `01:30Z`.
+`2025-03-30T02:30:00` it is `01:30Z`. In Pacific/Kwajalein, where a
+change in 1969 set the clocks back 23 hours, the first `1969-09-30T15:00:00`
+is `04:00Z`.
 
 In lenient mode a warning means a value was left out or kept without
 conversion, so do not save or write back a recurrence that was read with
-warnings; see
+warnings, or one with `excludedRecurrenceRules` or a rule your schema does
+not store; see
 [Warnings and saving](../../README.md#what-the-caller-adapts).
 
 Times are **floating**: `DateTime`s with `isUtc: true` whose fields hold the
