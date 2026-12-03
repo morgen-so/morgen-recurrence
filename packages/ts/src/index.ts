@@ -16,6 +16,13 @@
 
 export { RRule } from './rrule'
 export { RRuleSet } from './rruleset'
+export {
+  describeRRule,
+  describeRRules,
+  describeLanguage,
+  DESCRIBE_LANGUAGES,
+} from './describe'
+export type { DescribeLanguage, DescribableRule } from './describe'
 
 export { rrulestr } from './rrulestr'
 export {

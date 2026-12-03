@@ -96,9 +96,44 @@ Supported beyond rrule.js:
 - Invalid values (outside RFC 5545's ranges) throw `ArgumentError` /
   `FormatException`.
 
-Not included: TZID, RRuleSet (expanding RDATE/EXDATE), BYEASTER, text (NLP). The RFC 8984
+Not included: TZID, RRuleSet (expanding RDATE/EXDATE), BYEASTER, parsing text (rrule.js `fromText`). The RFC 8984
 rule that the start is always the first occurrence (and counts towards
 `count`) is left to the caller.
+
+## Describing rules in words
+
+`describeRRule(options, locale: …)` describes a rule in English, German,
+Spanish, French, Italian or Brazilian Portuguese. `locale` is any locale
+(`'pt-BR'`, `'de_CH'`; other languages get English).
+`describeRRules(rules, locale: …)` joins several rules of one event (a
+JSCalendar `recurrenceRules` list) with semicolons:
+
+```dart
+import 'package:morgen_rrule/morgen_rrule.dart';
+
+final rule = RRuleOptions.parseString(
+    'DTSTART:20250106T093000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1');
+describeRRule(rule, locale: 'de'); // "Monatlich am letzten Werktag"
+describeRRule(rule, locale: 'it'); // "Ogni mese l'ultimo giorno feriale"
+
+final js = RRuleOptions.fromJsCalendar(
+    {'frequency': 'weekly', 'interval': 2, 'byDay': [{'day': 'tu'}, {'day': 'th'}], 'count': 6},
+    DateTime.utc(2025, 1, 7, 9))!;
+describeRRule(js, locale: 'en'); // "Every 2 weeks on Tuesday and Thursday, 6 times"
+```
+
+Every rule part is described: frequency and interval, weekdays ("every
+weekday" for Monday to Friday), nth weekdays, month days, months, year days,
+week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first
+rewritten into the simplest frequency with the same occurrences
+(`DAILY;BYDAY=MO` reads "Every week on Monday"). Only what the rule states is
+described: a weekly rule without BYDAY is "Every week", whatever its DTSTART.
+UNTIL is written with its own date fields. WKST, SKIP and BYSETPOS next to
+BYMONTHDAY/BYYEARDAY/BYWEEKNO are not described. Times use the 24-hour clock.
+Weekday and month names are built in, so the package needs no `intl` data.
+
+The TypeScript package gives the same text for the same rule: both run the
+table in [`fixtures/describe/describe.json`](../../fixtures/describe/describe.json).
 
 ## Development
 

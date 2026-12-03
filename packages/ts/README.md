@@ -22,6 +22,39 @@ schemas: what a project adapts (the frequency limit, a default `interval`,
 `null` for no recurrence, override components, provider writes) is in
 [What the caller adapts](../../README.md#what-the-caller-adapts).
 
+## Describing rules in words
+
+`describeRRule(rule, locale)` describes a rule in English, German, Spanish,
+French, Italian or Brazilian Portuguese. `rule` is an `RRule`, its options or
+an RRULE string, `locale` any locale (`'pt-BR'`, `'de_CH'`; other languages
+get English). `describeRRules(rules, locale)` joins several rules of one event
+with semicolons, for example an `RRuleSet`'s `rrules()`:
+
+```ts
+import { describeRRule, describeRRules, jsCalendarToRRule } from '@morgen-so/rrule'
+
+describeRRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH;COUNT=6', 'en')
+// "Every 2 weeks on Tuesday and Thursday, 6 times"
+describeRRule('FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1', 'de')  // "Monatlich am letzten Werktag"
+describeRRule('FREQ=YEARLY;BYMONTH=11;BYDAY=4TH', 'fr')  // "Tous les ans le quatrième jeudi de novembre"
+describeRRule('FREQ=WEEKLY;BYDAY=MO;UNTIL=20270131', 'pt-BR')
+// "Toda semana na segunda-feira, até 31 de janeiro de 2027"
+```
+
+Every rule part is described: frequency and interval, weekdays ("every
+weekday" for Monday to Friday), nth weekdays, month days, months, year days,
+week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first rewritten
+into the simplest frequency with the same occurrences (`DAILY;BYDAY=MO` reads
+"Every week on Monday"). Only what the rule states is described: a weekly
+rule without BYDAY is "Every week", whatever its DTSTART. UNTIL is written with
+its own date fields, so a UTC UNTIL shows its UTC date. WKST, SKIP and BYSETPOS
+next to BYMONTHDAY/BYYEARDAY/BYWEEKNO are not described. Times use the 24-hour
+clock.
+
+The Dart package gives the same text for the same rule: both run the table in
+[`fixtures/describe/describe.json`](../../fixtures/describe/describe.json).
+rrule.js's English-only `toText()` is unchanged.
+
 All of rrule.js's documentation applies, with the differences below. Bugs 1–5
 are described in the [repository README](../../README.md#what-changes-compared-with-rrulejs-280).
 
