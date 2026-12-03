@@ -11,6 +11,19 @@ void main() {
   final table = jsonDecode(File('../../fixtures/describe/describe.json').readAsStringSync())
       as Map<String, dynamic>;
 
+  // Fixed offsets such as "+09:00".
+  final offsets = (table['zones'] as Map).cast<String, String>();
+  Duration offset(String zone) {
+    final o = offsets[zone] ?? (throw StateError('No offset for $zone'));
+    final d = Duration(hours: int.parse(o.substring(1, 3)), minutes: int.parse(o.substring(4, 6)));
+    return o.startsWith('-') ? -d : d;
+  }
+
+  final zones = TimeZones(
+    fromInstant: (instant, zone) => instant.add(offset(zone)),
+    toInstant: (wall, zone) => wall.subtract(offset(zone)),
+  );
+
   group('describe fixtures', () {
     for (final c in (table['cases'] as List).cast<Map<String, dynamic>>()) {
       test(c['id'], () {
@@ -20,10 +33,20 @@ void main() {
             RRuleOptions.parse(r, dtstart: dtstart)
         ];
         final text = (c['text'] as Map).cast<String, String>();
-        for (final lang in describeLanguages) {
-          expect([lang, describeRRules(rules, locale: lang)], [lang, text[lang]]);
+        final hour12 = c['hour12'] == true;
+        final timeZone = c['timeZone'] as String?;
+        expect(describeLanguages.where((l) => !text.containsKey(l)), isEmpty);
+        for (final MapEntry(key: locale, value: expected) in text.entries) {
+          final got = describeRRules(rules,
+              locale: locale, hour12: hour12, timeZone: timeZone, timeZones: zones);
+          expect([locale, got], [locale, expected]);
         }
-        if (rules.length == 1) expect(describeRRule(rules.first, locale: 'de'), text['de']);
+        if (rules.length == 1) {
+          expect(
+              describeRRule(rules.first,
+                  locale: 'de', hour12: hour12, timeZone: timeZone, timeZones: zones),
+              text['de']);
+        }
       });
     }
 

@@ -8,9 +8,11 @@ import {
   describeRRule,
   describeRRules,
   DESCRIBE_LANGUAGES,
+  DescribeOptions,
   Frequency,
   RRule,
   RRuleSet,
+  TimeZones,
 } from '../src/index'
 import { DESCRIBE_NAMES } from '../src/describe'
 
@@ -18,11 +20,24 @@ interface Case {
   id: string
   dtstart: string
   rrules: string[]
+  hour12?: boolean
+  timeZone?: string
   text: Record<string, string>
 }
-const table: { locales: Record<string, string>; cases: Case[] } = JSON.parse(
+const table: { locales: Record<string, string>; zones: Record<string, string>; cases: Case[] } = JSON.parse(
   fs.readFileSync(path.join(__dirname, '../../../fixtures/describe/describe.json'), 'utf8')
 )
+
+/** Fixed offsets such as "+09:00", in milliseconds. */
+const offset = (zone: string) => {
+  const o = table.zones[zone]
+  if (!o) throw new Error(`No offset for ${zone}`)
+  return (o[0] === '-' ? -1 : 1) * (Number(o.slice(1, 3)) * 60 + Number(o.slice(4, 6))) * 60_000
+}
+const zones: TimeZones = {
+  fromInstant: (instant, zone) => new Date(instant.getTime() + offset(zone)),
+  toInstant: (wall, zone) => new Date(wall.getTime() - offset(zone)),
+}
 
 const options = (c: Case) =>
   c.rrules.map((r) => {
@@ -34,11 +49,13 @@ const options = (c: Case) =>
 describe('describe fixtures', () => {
   for (const c of table.cases) {
     it(c.id, () => {
-      for (const lang of DESCRIBE_LANGUAGES) {
-        expect([lang, describeRRules(options(c), lang)]).toEqual([lang, c.text[lang]])
+      const opts = (locale: string): DescribeOptions => ({ locale, hour12: c.hour12, timeZone: c.timeZone, timeZones: zones })
+      for (const [locale, text] of Object.entries(c.text)) {
+        expect([locale, describeRRules(options(c), opts(locale))]).toEqual([locale, text])
       }
       if (c.rrules.length === 1) {
-        expect(describeRRule(options(c)[0], 'de')).toBe(c.text.de)
+        expect(describeRRule(options(c)[0], opts('de'))).toBe(c.text.de)
+        if (!c.hour12 && !c.timeZone) expect(describeRRule(options(c)[0], 'de')).toBe(c.text.de)
       }
     })
   }
@@ -50,7 +67,7 @@ describe('describe fixtures', () => {
   })
 
   it('covers every language in every case', () => {
-    for (const c of table.cases) expect(Object.keys(c.text).sort()).toEqual([...DESCRIBE_LANGUAGES].sort())
+    for (const c of table.cases) expect(DESCRIBE_LANGUAGES.filter((l) => !(l in c.text))).toEqual([])
   })
 })
 
@@ -74,13 +91,32 @@ describe('describeRRule', () => {
     expect(describeRRules(set.rrules(), 'fr')).toBe('Toutes les semaines le mardi; tous les ans le 31 décembre')
   })
 
+  it('reads UNTIL in the TZID of an RRule', () => {
+    const rule = RRule.fromString('DTSTART;TZID=Asia/Tokyo:20250103T083000\nRRULE:FREQ=WEEKLY;UNTIL=20270130T233000Z')
+    expect(describeRRule(rule, { timeZones: zones })).toBe('Every week, until January 31, 2027')
+    expect(describeRRule(rule)).toBe('Every week, until January 30, 2027')
+  })
+
   it('falls back to English for other languages', () => {
     expect(describeRRule('FREQ=DAILY', 'ja-JP')).toBe('Every day')
   })
 })
 
+describe('regional English follows Intl', () => {
+  for (const locale of ['en-US', 'en-GB', 'en-AU', 'en-CA', 'en-IN', 'en-IE', 'en-PH', 'en-001']) {
+    it(locale, () => {
+      const date = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+      expect(describeRRule('FREQ=DAILY;UNTIL=20270131', locale)).toContain(date.format(Date.UTC(2027, 0, 31)))
+      const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'UTC' })
+      expect(describeRRule('FREQ=DAILY;BYHOUR=17;BYMINUTE=5', { locale, hour12: true })).toContain(
+        clock.format(Date.UTC(2025, 0, 1, 17, 5)).replace(/[\u00a0\u202f]/g, ' ')
+      )
+    })
+  }
+})
+
 describe('built-in names match Intl', () => {
-  const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d))
+  const utc = (y: number, m: number, d: number, h = 0, mi = 0) => new Date(Date.UTC(y, m - 1, d, h, mi))
   for (const lang of DESCRIBE_LANGUAGES) {
     const locale = lang === 'pt' ? 'pt-BR' : lang === 'en' ? 'en-US' : lang
     it(lang, () => {
@@ -89,6 +125,14 @@ describe('built-in names match Intl', () => {
       // 2024-01-01 is a Monday.
       expect(DESCRIBE_NAMES[lang].days).toEqual([1, 2, 3, 4, 5, 6, 7].map((d) => weekday.format(utc(2024, 1, d))))
       expect(DESCRIBE_NAMES[lang].months).toEqual([...Array(12)].map((_, m) => month.format(utc(2024, m + 1, 1))))
+    })
+
+    it(`${lang} 12-hour times follow Intl`, () => {
+      const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'UTC' })
+      for (const h of [0, 1, 9, 12, 13, 23]) {
+        const text = describeRRule(`FREQ=DAILY;BYHOUR=${h};BYMINUTE=5`, { locale: lang, hour12: true })
+        expect(text).toContain(clock.format(utc(2025, 1, 1, h, 5)).replace(/[\u00a0\u202f]/g, ' '))
+      }
     })
 
     it(`${lang} UNTIL dates follow Intl`, () => {

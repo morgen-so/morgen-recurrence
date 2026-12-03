@@ -102,11 +102,10 @@ rule that the start is always the first occurrence (and counts towards
 
 ## Describing rules in words
 
-`describeRRule(options, locale: …)` describes a rule in English, German,
-Spanish, French, Italian or Brazilian Portuguese. `locale` is any locale
-(`'pt-BR'`, `'de_CH'`; other languages get English).
-`describeRRules(rules, locale: …)` joins several rules of one event (a
-JSCalendar `recurrenceRules` list) with semicolons:
+`describeRRule(options, locale:, hour12:, timeZone:, timeZones:)` describes a
+rule in English, German, Spanish, French, Italian or Brazilian Portuguese.
+`describeRRules(rules, …)` joins several rules of one event (a JSCalendar
+`recurrenceRules` list) with semicolons:
 
 ```dart
 import 'package:morgen_rrule/morgen_rrule.dart';
@@ -120,7 +119,26 @@ final js = RRuleOptions.fromJsCalendar(
     {'frequency': 'weekly', 'interval': 2, 'byDay': [{'day': 'tu'}, {'day': 'th'}], 'count': 6},
     DateTime.utc(2025, 1, 7, 9))!;
 describeRRule(js, locale: 'en'); // "Every 2 weeks on Tuesday and Thursday, 6 times"
+
+final utc = RRuleOptions.parseString(
+    'DTSTART:20250103T083000\nRRULE:FREQ=DAILY;BYHOUR=8;UNTIL=20270130T233000Z');
+describeRRule(utc, locale: 'en-GB', hour12: true, timeZone: 'Asia/Tokyo', timeZones: zones);
+// "Every day at 8:30 am, until 31 January 2027"
 ```
+
+- **`locale`**: any locale (`'pt-BR'`, `'de_CH'`); other languages get
+  English. In English the region decides, as Intl does: "January 31, 2027"
+  and "9:30 AM" for `en`/`en-US`, "9:30 a.m." for `en-CA`, "31 January 2027"
+  and "9:30 am" for `en-GB`, `en-AU`, `en-IN` and the rest.
+- **`hour12`**: 12-hour times ("9:30 AM", Spanish "9:30 a. m."). The default
+  is 24-hour ("9:30", French "9 h 30"). Pass the user's app setting.
+- **`timeZone`** and **`timeZones`**: the event's time zone, and the
+  `TimeZones` conversions used by the JSCalendar functions. UNTIL is then read
+  as a UTC instant, as RFC 5545 requires for an event with a time zone, and its
+  date is shown in that zone. Without them, a UTC UNTIL shows its UTC date,
+  which can be a day early (Tokyo) or late (Los Angeles). Leave both out for
+  all-day and floating events, and for rules from `fromJsCalendar`, whose
+  `until` is already local.
 
 Every rule part is described: frequency and interval, weekdays ("every
 weekday" for Monday to Friday), nth weekdays, month days, months, year days,
@@ -128,8 +146,8 @@ week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first
 rewritten into the simplest frequency with the same occurrences
 (`DAILY;BYDAY=MO` reads "Every week on Monday"). Only what the rule states is
 described: a weekly rule without BYDAY is "Every week", whatever its DTSTART.
-UNTIL is written with its own date fields. WKST, SKIP and BYSETPOS next to
-BYMONTHDAY/BYYEARDAY/BYWEEKNO are not described. Times use the 24-hour clock.
+WKST, SKIP and BYSETPOS next to BYMONTHDAY/BYYEARDAY/BYWEEKNO are not
+described.
 Weekday and month names are built in, so the package needs no `intl` data.
 
 The TypeScript package gives the same text for the same rule: both run the

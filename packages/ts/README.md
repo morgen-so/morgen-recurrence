@@ -24,10 +24,10 @@ schemas: what a project adapts (the frequency limit, a default `interval`,
 
 ## Describing rules in words
 
-`describeRRule(rule, locale)` describes a rule in English, German, Spanish,
+`describeRRule(rule, options)` describes a rule in English, German, Spanish,
 French, Italian or Brazilian Portuguese. `rule` is an `RRule`, its options or
-an RRULE string, `locale` any locale (`'pt-BR'`, `'de_CH'`; other languages
-get English). `describeRRules(rules, locale)` joins several rules of one event
+an RRULE string. `options` is a locale or `{ locale, hour12, timeZone,
+timeZones }`. `describeRRules(rules, options)` joins several rules of one event
 with semicolons, for example an `RRuleSet`'s `rrules()`:
 
 ```ts
@@ -39,17 +39,37 @@ describeRRule('FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1', 'de')  // "Monatl
 describeRRule('FREQ=YEARLY;BYMONTH=11;BYDAY=4TH', 'fr')  // "Tous les ans le quatrième jeudi de novembre"
 describeRRule('FREQ=WEEKLY;BYDAY=MO;UNTIL=20270131', 'pt-BR')
 // "Toda semana na segunda-feira, até 31 de janeiro de 2027"
+describeRRule('FREQ=DAILY;BYHOUR=8;BYMINUTE=30;UNTIL=20270130T233000Z', {
+  locale: 'en-GB',
+  hour12: true,
+  timeZone: 'Asia/Tokyo',
+  timeZones, // the conversions passed to the JSCalendar functions
+})
+// "Every day at 8:30 am, until 31 January 2027"
 ```
+
+- **`locale`**: any locale (`'pt-BR'`, `'de_CH'`); other languages get
+  English. In English the region decides, as `Intl` does: "January 31, 2027"
+  and "9:30 AM" for `en`/`en-US`, "9:30 a.m." for `en-CA`, "31 January 2027"
+  and "9:30 am" for `en-GB`, `en-AU`, `en-IN` and the rest.
+- **`hour12`**: 12-hour times ("9:30 AM", Spanish "9:30 a. m."). The default
+  is 24-hour ("9:30", French "9 h 30"). Pass the user's app setting.
+- **`timeZone`** and **`timeZones`**: the event's time zone, and the
+  `TimeZones` conversions. UNTIL is then read as a UTC instant, as RFC 5545
+  requires for an event with a time zone, and its date is shown in that zone.
+  Without them, a UTC UNTIL shows its UTC date. That date can be a day early
+  (Tokyo, 08:30 on January 31 is `20270130T233000Z`) or a day late (Los Angeles,
+  end of January 31 is `20270201T075959Z`). `timeZone` defaults to the TZID of
+  an `RRule`. Leave both out for all-day and floating events, and for rules
+  converted from JSCalendar, whose `until` is already local.
 
 Every rule part is described: frequency and interval, weekdays ("every
 weekday" for Monday to Friday), nth weekdays, month days, months, year days,
 week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first rewritten
 into the simplest frequency with the same occurrences (`DAILY;BYDAY=MO` reads
 "Every week on Monday"). Only what the rule states is described: a weekly
-rule without BYDAY is "Every week", whatever its DTSTART. UNTIL is written with
-its own date fields, so a UTC UNTIL shows its UTC date. WKST, SKIP and BYSETPOS
-next to BYMONTHDAY/BYYEARDAY/BYWEEKNO are not described. Times use the 24-hour
-clock.
+rule without BYDAY is "Every week", whatever its DTSTART. WKST, SKIP and
+BYSETPOS next to BYMONTHDAY/BYYEARDAY/BYWEEKNO are not described.
 
 The Dart package gives the same text for the same rule: both run the table in
 [`fixtures/describe/describe.json`](../../fixtures/describe/describe.json).

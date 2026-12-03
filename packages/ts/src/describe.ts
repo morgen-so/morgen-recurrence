@@ -13,6 +13,7 @@
 import { RRule } from './rrule'
 import { Frequency, Options, ByWeekday } from './types'
 import { ALL_WEEKDAYS, Weekday, WeekdayStr } from './weekday'
+import type { TimeZones } from './jscalendar'
 
 /** The languages [describeRRule] writes. Any other locale gets English. */
 export type DescribeLanguage = 'en' | 'de' | 'es' | 'fr' | 'it' | 'pt'
@@ -21,24 +22,51 @@ export const DESCRIBE_LANGUAGES: readonly DescribeLanguage[] = ['en', 'de', 'es'
 /** A rule as [describeRRule] takes it: an RRule, its options, or an RRULE string. */
 export type DescribableRule = RRule | Partial<Options> | string
 
+/** How [describeRRule] writes a rule. */
+export interface DescribeOptions {
+  /**
+   * Any locale: "en", "de", "pt-BR", "fr_CH"… (default "en"). Other languages
+   * get English. In English, the region picks the date order and how AM/PM
+   * are written, as Intl does: "January 31, 2027" and "9:30 AM" for the US
+   * and the Philippines (and plain "en"), "January 31, 2027" and
+   * "9:30 a.m." for Canada, "31 January 2027" and "9:30 am" elsewhere
+   * (en-GB, en-AU, en-IN…).
+   */
+  locale?: string
+  /** 12-hour times ("9:30 AM") instead of 24-hour ones ("9:30"). Default false. */
+  hour12?: boolean
+  /**
+   * The event's time zone (IANA name). UNTIL is then read as a UTC instant,
+   * as RFC 5545 requires for an event with a time zone, and shown with its
+   * date in this zone: UNTIL=20270130T230000Z is January 31 in Asia/Tokyo.
+   * Needs [timeZones] unless the zone is UTC. Defaults to the TZID of an
+   * RRule. Leave it out for all-day and floating events, whose UNTIL is
+   * already a date of their own.
+   */
+  timeZone?: string
+  /** Time zone conversions (see TimeZones), for [timeZone]. */
+  timeZones?: TimeZones
+}
+
 /**
- * Describes a recurrence rule in [locale] ("en", "de", "pt-BR", "fr_CH"…):
- * "Every 2 weeks on Monday and Thursday, 6 times". Every part of the rule is
- * described: frequency and interval, weekdays, nth weekdays, month days,
- * months, year days, week numbers, BYSETPOS, times of day, COUNT and UNTIL.
- * The text starts with a capital letter and has no final period.
+ * Describes a recurrence rule: "Every 2 weeks on Monday and Thursday, 6
+ * times". [options] is a locale ("de", "pt-BR"…) or [DescribeOptions]. Every
+ * part of the rule is described: frequency and interval, weekdays, nth
+ * weekdays, month days, months, year days, week numbers, BYSETPOS, times of
+ * day, COUNT and UNTIL. The text starts with a capital letter and has no
+ * final period.
  *
  * Only what the rule states is described: a weekly rule without BYDAY is
  * "Every week", not "Every week on <DTSTART's weekday>". DTSTART is only read
  * for the minute of a BYHOUR time. UNTIL is written with its own date fields,
- * as written in the rule (for a UTC UNTIL, the UTC date). Not described: WKST,
- * SKIP/RSCALE, BYSETPOS combined with BYMONTHDAY/BYYEARDAY/BYWEEKNO, and
- * BYHOUR in MINUTELY/SECONDLY rules.
+ * or in the event's time zone when [DescribeOptions.timeZone] is given. Not
+ * described: WKST, SKIP/RSCALE, BYSETPOS combined with
+ * BYMONTHDAY/BYYEARDAY/BYWEEKNO, and BYHOUR in MINUTELY/SECONDLY rules.
  *
- * Portuguese is Brazilian. Times use the 24-hour clock.
+ * Portuguese is Brazilian.
  */
-export function describeRRule(rule: DescribableRule, locale = 'en'): string {
-  return capitalize(describe(toModel(rule), languageOf(locale)))
+export function describeRRule(rule: DescribableRule, options: string | DescribeOptions = {}): string {
+  return describeRRules([rule], options)
 }
 
 /**
@@ -46,9 +74,10 @@ export function describeRRule(rule: DescribableRule, locale = 'en'): string {
  * `recurrenceRules` of a JSCalendar object converted with jsCalendarToRRule),
  * separated by semicolons: "Every week on Monday; every month on the 1st".
  */
-export function describeRRules(rules: readonly DescribableRule[], locale = 'en'): string {
-  const lang = languageOf(locale)
-  return capitalize(rules.map((r) => describe(toModel(r), lang)).join('; '))
+export function describeRRules(rules: readonly DescribableRule[], options: string | DescribeOptions = {}): string {
+  const o = typeof options === 'string' ? { locale: options } : options
+  const lang = languageOf(o.locale ?? 'en')
+  return capitalize(rules.map((r) => describe(toModel(r, o), lang, !!o.hour12)).join('; '))
 }
 
 /** The language [describeRRule] uses for [locale]. */
@@ -102,7 +131,9 @@ function toWeekday(d: ByWeekday): Weekday {
   return new Weekday(day, m[1] ? parseInt(m[1], 10) : undefined)
 }
 
-function toModel(rule: DescribableRule): Model {
+const isUtcName = (zone: string) => /^(etc\/)?utc$/i.test(zone)
+
+function toModel(rule: DescribableRule, options: DescribeOptions): Model {
   const o: Partial<Options> =
     rule instanceof RRule ? rule.origOptions : typeof rule === 'string' ? RRule.parseString(rule) : rule
   if (o.freq === undefined || o.freq === null) throw new Error('A rule needs a frequency')
@@ -115,7 +146,9 @@ function toModel(rule: DescribableRule): Model {
     else days.push(w.weekday)
   }
   const dt = o.dtstart
-  const until = o.until
+  let until = o.until
+  const zone = options.timeZone ?? o.tzid
+  if (until && zone && !isUtcName(zone) && options.timeZones) until = options.timeZones.fromInstant(until, zone)
   return makeModel({
     freq: o.freq,
     interval: o.interval ?? 1,
@@ -247,7 +280,7 @@ const pad = (n: number) => (n < 10 ? '0' : '') + n
 
 type Time = [number, number, number | null]
 
-function describe(m: Model, l: Lang): string {
+function describe(m: Model, l: Lang, hour12: boolean): string {
   const F = m.freq
   const monFri = sameList(m.days, MON_FRI)
   const andJoin = (a: string, b: string) => (a && b ? `${a} ${l.and} ${b}` : a || b)
@@ -336,13 +369,13 @@ function describe(m: Model, l: Lang): string {
     const seconds = m.seconds.length ? m.seconds : [m.startSecond]
     const times: Time[] = []
     for (const h of m.hours) for (const mi of minutes) for (const s of seconds) times.push([h, mi, showSeconds ? s : null])
-    parts.push(l.times(times))
+    parts.push(clocks(l, times, hour12))
   } else if (F <= DAILY && m.minutes.length) {
     const showSeconds = m.seconds.some((s) => s !== 0)
     const seconds = m.seconds.length ? m.seconds : [m.startSecond]
     const times: Time[] = []
     for (const mi of m.minutes) for (const s of seconds) times.push([m.startHour, mi, showSeconds ? s : null])
-    parts.push(l.times(times))
+    parts.push(clocks(l, times, hour12))
   } else if (F >= HOURLY && m.minutes.length) {
     parts.push(l.minutes(m.minutes))
   }
@@ -353,6 +386,17 @@ function describe(m: Model, l: Lang): string {
   let text = head
   for (const p of parts) if (p) text += p.charAt(0) === ',' ? p : ' ' + p
   return text
+}
+
+/** "at 9:30 and 17:00": 12-hour clocks are "9:30 AM", with the language's AM and PM. */
+function clocks(l: Lang, times: Time[], hour12: boolean): string {
+  const hour = (h: number) => (hour12 ? h % 12 || 12 : h)
+  const text = times.map((t) => {
+    if (!hour12) return l.clock(t)
+    const [h, m, s] = t
+    return `${hour(h)}:${pad(m)}${s === null ? '' : `:${pad(s)}`} ${l.ampm[h < 12 ? 0 : 1]}`
+  })
+  return l.times(text, hour(times[0][0]) === 1)
 }
 
 // =============================================================================
@@ -386,7 +430,12 @@ interface Lang {
   ifDays(days: number[]): string
   /** Positive week numbers: "in week 20" */
   weeks(weeks: number[]): string
-  times(times: Time[]): string
+  /** "9:30" on the 24-hour clock */
+  clock(time: Time): string
+  /** The 12-hour clock's AM and PM */
+  ampm: [string, string]
+  /** "at 9:30 and 17:00"; [one]: the first hour is 1 o'clock ("a la 1:00"). */
+  times(clocks: string[], one: boolean): string
   /** Minutes of each hour: "at minute 30" */
   minutes(minutes: number[]): string
   count(n: number): string
@@ -451,11 +500,27 @@ const en: Lang = {
   ofYear: 'of the year',
   ifDays: (days) => `, if it's a ${isMonFri(days) ? 'weekday' : join(days.map((d) => EN_DAYS[d]), 'or')}`,
   weeks: (weeks) => (weeks.length === 1 ? `in week ${weeks[0]}` : `in weeks ${join(weeks.map(String), 'and')}`),
-  times: (times) => `at ${join(times.map(hm), 'and')}`,
+  clock: hm,
+  ampm: ['AM', 'PM'],
+  times: (clocks) => `at ${join(clocks, 'and')}`,
   minutes: (ms) => (ms.length === 1 ? `at minute ${ms[0]}` : `at minutes ${join(ms.map(String), 'and')}`),
   count: (n) => (n === 1 ? ', once' : `, ${n} times`),
   until: (y, m, d) => `, until ${EN_MONTHS[m - 1]} ${d}, ${y}`,
 }
+
+/** English outside the US: "on 15 March", "until 31 January 2027", "9:30 am". */
+const enDayFirst: Lang = {
+  ...en,
+  ampm: ['am', 'pm'],
+  date: (month, days) => `on ${join(days.map(String), 'and')} ${EN_MONTHS[month - 1]}`,
+  until: (y, m, d) => `, until ${d} ${EN_MONTHS[m - 1]} ${y}`,
+}
+
+/** Canadian English: "January 31, 2027", "9:30 a.m." */
+const enCanada: Lang = { ...en, ampm: ['a.m.', 'p.m.'] }
+
+/** Regions whose English writes the month first, as the US does: "January 31, 2027". */
+const EN_US_STYLE = ['US', 'PH', 'AS', 'GU', 'MP', 'PR', 'UM', 'VI']
 
 // ----------------------------------------------------------------------------- de
 
@@ -511,7 +576,9 @@ const de: Lang = {
   ifDays: (days) => `, wenn es ein ${isMonFri(days) ? 'Werktag' : join(days.map((d) => DE_DAYS[d]), 'oder')} ist`,
   weeks: (weeks) =>
     weeks.length === 1 ? `in Kalenderwoche ${weeks[0]}` : `in den Kalenderwochen ${join(weeks.map(String), 'und')}`,
-  times: (times) => `um ${join(times.map(hm), 'und')}`,
+  clock: hm,
+  ampm: ['AM', 'PM'],
+  times: (clocks) => `um ${join(clocks, 'und')}`,
   minutes: (ms) => (ms.length === 1 ? `zur Minute ${ms[0]}` : `zu den Minuten ${join(ms.map(String), 'und')}`),
   count: (n) => (n === 1 ? ', einmal' : `, ${n}-mal`),
   until: (y, m, d) => `, bis zum ${d}. ${DE_MONTHS[m - 1]} ${y}`,
@@ -588,7 +655,9 @@ const fr: Lang = {
   ofYear: "de l'année",
   ifDays: (days) => `, si c'est un ${isMonFri(days) ? 'jour ouvré' : join(days.map((d) => FR_DAYS[d]), 'ou')}`,
   weeks: (weeks) => (weeks.length === 1 ? `en semaine ${weeks[0]}` : `en semaines ${join(weeks.map(String), 'et')}`),
-  times: (times) => `à ${join(times.map(frTime), 'et')}`,
+  clock: frTime,
+  ampm: ['AM', 'PM'],
+  times: (clocks) => `à ${join(clocks, 'et')}`,
   minutes: (ms) => (ms.length === 1 ? `à la minute ${ms[0]}` : `aux minutes ${join(ms.map(String), 'et')}`),
   count: (n) => `, ${n} fois`,
   until: (y, m, d) => `, jusqu'au ${frDay(d)} ${FR_MONTHS[m - 1]} ${y}`,
@@ -663,7 +732,9 @@ const es: Lang = {
   ofYear: 'del año',
   ifDays: (days) => `, si es ${isMonFri(days) ? 'un día laborable' : join(days.map((d) => ES_DAYS[d]), 'o')}`,
   weeks: (weeks) => (weeks.length === 1 ? `en la semana ${weeks[0]}` : `en las semanas ${join(weeks.map(String), 'y')}`),
-  times: (times) => `${times[0][0] === 1 ? 'a la' : 'a las'} ${join(times.map(hm), 'y')}`,
+  clock: hm,
+  ampm: ['a. m.', 'p. m.'],
+  times: (clocks, one) => `${one ? 'a la' : 'a las'} ${join(clocks, 'y')}`,
   minutes: (ms) => (ms.length === 1 ? `en el minuto ${ms[0]}` : `en los minutos ${join(ms.map(String), 'y')}`),
   count: (n) => (n === 1 ? ', 1 vez' : `, ${n} veces`),
   until: (y, m, d) => `, hasta el ${d} de ${ES_MONTHS[m - 1]} de ${y}`,
@@ -748,7 +819,9 @@ const it: Lang = {
   ifDays: (days) => `, se è ${isMonFri(days) ? 'un giorno feriale' : join(days.map((d) => IT_DAYS[d]), 'o')}`,
   weeks: (weeks) =>
     weeks.length === 1 ? `nella settimana ${weeks[0]}` : `nelle settimane ${join(weeks.map(String), 'e')}`,
-  times: (times) => `${times[0][0] === 1 ? "all'" : 'alle '}${join(times.map(hm), 'e')}`,
+  clock: hm,
+  ampm: ['AM', 'PM'],
+  times: (clocks, one) => `${one ? "all'" : 'alle '}${join(clocks, 'e')}`,
   minutes: (ms) => (ms.length === 1 ? `al minuto ${ms[0]}` : `ai minuti ${join(ms.map(String), 'e')}`),
   count: (n) => (n === 1 ? ', 1 volta' : `, ${n} volte`),
   until: (y, m, d) => `, fino ${d === 1 ? 'al 1°' : itVowelNumber(d) ? `all'${d}` : `al ${d}`} ${IT_MONTHS[m - 1]} ${y}`,
@@ -823,14 +896,26 @@ const pt: Lang = {
   ofYear: 'do ano',
   ifDays: (days) => `, se for ${isMonFri(days) ? 'um dia útil' : join(days.map((d) => PT_DAYS[d]), 'ou')}`,
   weeks: (weeks) => (weeks.length === 1 ? `na semana ${weeks[0]}` : `nas semanas ${join(weeks.map(String), 'e')}`),
-  times: (times) => `${times[0][0] === 1 ? 'à' : 'às'} ${join(times.map(hm), 'e')}`,
+  clock: hm,
+  ampm: ['AM', 'PM'],
+  times: (clocks, one) => `${one ? 'à' : 'às'} ${join(clocks, 'e')}`,
   minutes: (ms) => (ms.length === 1 ? `no minuto ${ms[0]}` : `nos minutos ${join(ms.map(String), 'e')}`),
   count: (n) => (n === 1 ? ', 1 vez' : `, ${n} vezes`),
   until: (y, m, d) => `, até ${ptDay(d)} de ${PT_MONTHS[m - 1]} de ${y}`,
 }
 
 const LANGUAGES: Record<DescribeLanguage, Lang> = { en, de, es, fr, it, pt }
-const languageOf = (locale: string) => LANGUAGES[describeLanguage(locale)]
+function languageOf(locale: string): Lang {
+  const lang = describeLanguage(locale)
+  if (lang !== 'en') return LANGUAGES[lang]
+  // The region is the first later part of two letters or three digits: en-GB, en_Latn_AU, en-001.
+  const region = String(locale)
+    .split(/[-_]/)
+    .slice(1)
+    .find((p) => /^([a-z]{2}|\d{3})$/i.test(p))
+  if (!region || EN_US_STYLE.indexOf(region.toUpperCase()) >= 0) return en
+  return region.toUpperCase() === 'CA' ? enCanada : enDayFirst
+}
 
 /** Built-in names, for checking them against Intl. @internal */
 export const DESCRIBE_NAMES: Record<DescribeLanguage, { days: string[]; months: string[] }> = {

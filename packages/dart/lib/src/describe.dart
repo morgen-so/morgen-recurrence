@@ -8,34 +8,52 @@
 // Weekday and month names are built in rather than read from package:intl, so
 // that the output never depends on locale data and stays identical to
 // TypeScript, whose tests check the names against Intl.DateTimeFormat.
+import 'jscalendar.dart' show TimeZones;
 import 'options.dart';
 
 /// The languages [describeRRule] writes. Any other locale gets English.
 const describeLanguages = ['en', 'de', 'es', 'fr', 'it', 'pt'];
 
-/// Describes a recurrence rule in [locale] ("en", "de", "pt-BR", "fr_CH"…):
-/// "Every 2 weeks on Monday and Thursday, 6 times". Every part of the rule
-/// is described: frequency and interval, weekdays, nth weekdays, month days,
-/// months, year days, week numbers, BYSETPOS, times of day, COUNT and UNTIL.
-/// The text starts with a capital letter and has no final period.
+/// Describes a recurrence rule: "Every 2 weeks on Monday and Thursday, 6
+/// times". Every part of the rule is described: frequency and interval,
+/// weekdays, nth weekdays, month days, months, year days, week numbers,
+/// BYSETPOS, times of day, COUNT and UNTIL. The text starts with a capital
+/// letter and has no final period.
+///
+/// [locale] is any locale: "en", "de", "pt-BR", "fr_CH"… Other languages get
+/// English. Portuguese is Brazilian. In English, the region picks the date
+/// order and how AM/PM are written, as Intl does: "January 31, 2027" and
+/// "9:30 AM" for the US and the Philippines (and plain "en"), "January 31,
+/// 2027" and "9:30 a.m." for Canada, "31 January 2027" and "9:30 am"
+/// elsewhere (en-GB, en-AU, en-IN…).
+///
+/// [hour12] writes 12-hour times ("9:30 AM") instead of 24-hour ones ("9:30").
+///
+/// [timeZone] is the event's time zone (IANA name). UNTIL is then read as a
+/// UTC instant, as RFC 5545 requires for an event with a time zone, and shown
+/// with its date in this zone: UNTIL=20270130T230000Z is January 31 in
+/// Asia/Tokyo. It needs [timeZones] unless the zone is UTC. Leave it out for
+/// all-day and floating events, and for rules from JSCalendar, whose UNTIL is
+/// already a date of their own.
 ///
 /// Only what the rule states is described: a weekly rule without BYDAY is
 /// "Every week", not "Every week on <DTSTART's weekday>". DTSTART is only
-/// read for the minute of a BYHOUR time. UNTIL is written with its own date
-/// fields (for a UTC UNTIL, the UTC date). Not described: WKST, SKIP,
-/// BYSETPOS combined with BYMONTHDAY/BYYEARDAY/BYWEEKNO, and BYHOUR in
+/// read for the minute of a BYHOUR time. Not described: WKST, SKIP, BYSETPOS
+/// combined with BYMONTHDAY/BYYEARDAY/BYWEEKNO, and BYHOUR in
 /// MINUTELY/SECONDLY rules.
-///
-/// Portuguese is Brazilian. Times use the 24-hour clock.
-String describeRRule(RRuleOptions rule, {String locale = 'en'}) =>
-    _capitalize(_describe(_Model.of(rule), _languageOf(locale)));
+String describeRRule(RRuleOptions rule,
+        {String locale = 'en', bool hour12 = false, String? timeZone, TimeZones? timeZones}) =>
+    describeRRules([rule],
+        locale: locale, hour12: hour12, timeZone: timeZone, timeZones: timeZones);
 
 /// Describes several rules of one event (e.g. the `recurrenceRules` of a
 /// JSCalendar object), separated by semicolons: "Every week on Monday; every
-/// month on the 1st".
-String describeRRules(List<RRuleOptions> rules, {String locale = 'en'}) {
+/// month on the 1st". The options are those of [describeRRule].
+String describeRRules(List<RRuleOptions> rules,
+    {String locale = 'en', bool hour12 = false, String? timeZone, TimeZones? timeZones}) {
   final lang = _languageOf(locale);
-  return _capitalize(rules.map((r) => _describe(_Model.of(r), lang)).join('; '));
+  return _capitalize(
+      rules.map((r) => _describe(_Model.of(r, timeZone, timeZones), lang, hour12)).join('; '));
 }
 
 /// The language [describeRRule] uses for [locale].
@@ -82,7 +100,7 @@ class _Model {
     required this.startSecond,
   });
 
-  factory _Model.of(RRuleOptions o) {
+  factory _Model.of(RRuleOptions o, String? timeZone, TimeZones? zones) {
     final freq = o.freq.index;
     final days = <int>[];
     final nth = <(int, int)>[];
@@ -94,7 +112,13 @@ class _Model {
         days.add(w.weekday);
       }
     }
-    final until = o.until;
+    var until = o.until;
+    if (until != null && timeZone != null && !_isUtcName(timeZone) && zones != null) {
+      until = zones.fromInstant(
+          DateTime.utc(until.year, until.month, until.day, until.hour, until.minute, until.second,
+              until.millisecond),
+          timeZone);
+    }
     return _Model(
       freq: freq,
       interval: o.interval,
@@ -197,6 +221,8 @@ class _Model {
   }
 }
 
+bool _isUtcName(String zone) => RegExp(r'^(etc/)?utc$', caseSensitive: false).hasMatch(zone);
+
 /// Unique values, positive ones first, each group in ascending order.
 List<int> _ordered(List<int> values) {
   final unique = values.toSet();
@@ -256,7 +282,7 @@ String _pad(int n) => n.toString().padLeft(2, '0');
 
 typedef _Time = (int, int, int?);
 
-String _describe(_Model m, _Lang l) {
+String _describe(_Model m, _Lang l, bool hour12) {
   final f = m.freq;
   final monFri = _isMonFri(m.days);
   String andJoin(String a, String b) =>
@@ -348,16 +374,22 @@ String _describe(_Model m, _Lang l) {
   final seconds = m.seconds.isNotEmpty ? m.seconds : [m.startSecond];
   if (f <= _hourly && m.hours.isNotEmpty) {
     final minutes = m.minutes.isNotEmpty ? m.minutes : [m.startMinute];
-    parts.add(l.times([
-      for (final h in m.hours)
-        for (final mi in minutes)
-          for (final s in seconds) (h, mi, showSeconds ? s : null)
-    ]));
+    parts.add(_clocks(
+        l,
+        [
+          for (final h in m.hours)
+            for (final mi in minutes)
+              for (final s in seconds) (h, mi, showSeconds ? s : null)
+        ],
+        hour12));
   } else if (f <= _daily && m.minutes.isNotEmpty) {
-    parts.add(l.times([
-      for (final mi in m.minutes)
-        for (final s in seconds) (m.startHour, mi, showSeconds ? s : null)
-    ]));
+    parts.add(_clocks(
+        l,
+        [
+          for (final mi in m.minutes)
+            for (final s in seconds) (m.startHour, mi, showSeconds ? s : null)
+        ],
+        hour12));
   } else if (f >= _hourly && m.minutes.isNotEmpty) {
     parts.add(l.minutes(m.minutes));
   }
@@ -372,6 +404,20 @@ String _describe(_Model m, _Lang l) {
     text.write(p.startsWith(',') ? p : ' $p');
   }
   return text.toString();
+}
+
+/// "at 9:30 and 17:00": 12-hour clocks are "9:30 AM", with the language's AM and PM.
+String _clocks(_Lang l, List<_Time> times, bool hour12) {
+  int hour(int h) => hour12 ? (h % 12 == 0 ? 12 : h % 12) : h;
+  final text = [
+    for (final t in times)
+      if (!hour12)
+        l.clock(t)
+      else
+        '${hour(t.$1)}:${_pad(t.$2)}${t.$3 == null ? '' : ':${_pad(t.$3!)}'} '
+            '${t.$1 < 12 ? l.ampm.$1 : l.ampm.$2}'
+  ];
+  return l.times(text, hour(times.first.$1) == 1);
 }
 
 // =============================================================================
@@ -417,7 +463,15 @@ abstract class _Lang {
 
   /// Positive week numbers: "in week 20"
   String weeks(List<int> weeks);
-  String times(List<_Time> times);
+
+  /// "9:30" on the 24-hour clock
+  String clock(_Time time) => _hm(time);
+
+  /// The 12-hour clock's AM and PM
+  (String, String) get ampm => ('AM', 'PM');
+
+  /// "at 9:30 and 17:00"; [one]: the first hour is 1 o'clock ("a la 1:00").
+  String times(List<String> clocks, bool one);
 
   /// Minutes of each hour: "at minute 30"
   String minutes(List<int> minutes);
@@ -504,7 +558,7 @@ class _En extends _Lang {
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'in week ${weeks.first}' : 'in weeks ${_numbers(weeks, 'and')}';
   @override
-  String times(List<_Time> times) => 'at ${_join([for (final t in times) _hm(t)], 'and')}';
+  String times(List<String> clocks, bool one) => 'at ${_join(clocks, 'and')}';
   @override
   String minutes(List<int> ms) =>
       ms.length == 1 ? 'at minute ${ms.first}' : 'at minutes ${_numbers(ms, 'and')}';
@@ -513,6 +567,25 @@ class _En extends _Lang {
   @override
   String until(int y, int m, int d) => ', until ${_enMonths[m - 1]} $d, $y';
 }
+
+/// Canadian English: "January 31, 2027", "9:30 a.m."
+class _EnCanada extends _En {
+  @override
+  (String, String) get ampm => ('a.m.', 'p.m.');
+}
+
+/// English outside the US: "on 15 March", "until 31 January 2027", "9:30 am".
+class _EnDayFirst extends _En {
+  @override
+  (String, String) get ampm => ('am', 'pm');
+  @override
+  String date(int month, List<int> days) => 'on ${_numbers(days, 'and')} ${_enMonths[month - 1]}';
+  @override
+  String until(int y, int m, int d) => ', until $d ${_enMonths[m - 1]} $y';
+}
+
+/// Regions whose English writes the month first, as the US does: "January 31, 2027".
+const _enUsStyle = ['US', 'PH', 'AS', 'GU', 'MP', 'PR', 'UM', 'VI'];
 
 // ----------------------------------------------------------------------------- de
 
@@ -592,7 +665,7 @@ class _De extends _Lang {
       ? 'in Kalenderwoche ${weeks.first}'
       : 'in den Kalenderwochen ${_numbers(weeks, 'und')}';
   @override
-  String times(List<_Time> times) => 'um ${_join([for (final t in times) _hm(t)], 'und')}';
+  String times(List<String> clocks, bool one) => 'um ${_join(clocks, 'und')}';
   @override
   String minutes(List<int> ms) =>
       ms.length == 1 ? 'zur Minute ${ms.first}' : 'zu den Minuten ${_numbers(ms, 'und')}';
@@ -730,7 +803,9 @@ class _Fr extends _Romance {
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'en semaine ${weeks.first}' : 'en semaines ${_numbers(weeks, 'et')}';
   @override
-  String times(List<_Time> times) => 'à ${_join([for (final t in times) _frTime(t)], 'et')}';
+  String clock(_Time time) => _frTime(time);
+  @override
+  String times(List<String> clocks, bool one) => 'à ${_join(clocks, 'et')}';
   @override
   String minutes(List<int> ms) =>
       ms.length == 1 ? 'à la minute ${ms.first}' : 'aux minutes ${_numbers(ms, 'et')}';
@@ -817,8 +892,9 @@ class _Es extends _Romance {
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'en la semana ${weeks.first}' : 'en las semanas ${_numbers(weeks, 'y')}';
   @override
-  String times(List<_Time> times) =>
-      '${times.first.$1 == 1 ? 'a la' : 'a las'} ${_join([for (final t in times) _hm(t)], 'y')}';
+  (String, String) get ampm => ('a. m.', 'p. m.');
+  @override
+  String times(List<String> clocks, bool one) => '${one ? 'a la' : 'a las'} ${_join(clocks, 'y')}';
   @override
   String minutes(List<int> ms) =>
       ms.length == 1 ? 'en el minuto ${ms.first}' : 'en los minutos ${_numbers(ms, 'y')}';
@@ -934,8 +1010,7 @@ class _It extends _Romance {
       ? 'nella settimana ${weeks.first}'
       : 'nelle settimane ${_numbers(weeks, 'e')}';
   @override
-  String times(List<_Time> times) =>
-      '${times.first.$1 == 1 ? "all'" : 'alle '}${_join([for (final t in times) _hm(t)], 'e')}';
+  String times(List<String> clocks, bool one) => '${one ? "all'" : 'alle '}${_join(clocks, 'e')}';
   @override
   String minutes(List<int> ms) =>
       ms.length == 1 ? 'al minuto ${ms.first}' : 'ai minuti ${_numbers(ms, 'e')}';
@@ -1034,8 +1109,7 @@ class _Pt extends _Romance {
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'na semana ${weeks.first}' : 'nas semanas ${_numbers(weeks, 'e')}';
   @override
-  String times(List<_Time> times) =>
-      '${times.first.$1 == 1 ? 'à' : 'às'} ${_join([for (final t in times) _hm(t)], 'e')}';
+  String times(List<String> clocks, bool one) => '${one ? 'à' : 'às'} ${_join(clocks, 'e')}';
   @override
   String minutes(List<int> ms) =>
       ms.length == 1 ? 'no minuto ${ms.first}' : 'nos minutos ${_numbers(ms, 'e')}';
@@ -1054,4 +1128,19 @@ final Map<String, _Lang> _languages = {
   'pt': _Pt(),
 };
 
-_Lang _languageOf(String locale) => _languages[describeLanguage(locale)]!;
+final _enCanada = _EnCanada();
+final _enDayFirst = _EnDayFirst();
+
+_Lang _languageOf(String locale) {
+  final lang = describeLanguage(locale);
+  if (lang != 'en') return _languages[lang]!;
+  // The region is the first later part of two letters or three digits: en-GB, en_Latn_AU, en-001.
+  final region = locale
+      .split(RegExp('[-_]'))
+      .skip(1)
+      .where((p) => RegExp(r'^([a-zA-Z]{2}|\d{3})$').hasMatch(p))
+      .firstOrNull
+      ?.toUpperCase();
+  if (region == null || _enUsStyle.contains(region)) return _languages['en']!;
+  return region == 'CA' ? _enCanada : _enDayFirst;
+}

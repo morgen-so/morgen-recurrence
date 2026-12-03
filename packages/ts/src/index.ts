@@ -22,7 +22,7 @@ export {
   describeLanguage,
   DESCRIBE_LANGUAGES,
 } from './describe'
-export type { DescribeLanguage, DescribableRule } from './describe'
+export type { DescribeLanguage, DescribableRule, DescribeOptions } from './describe'
 
 export { rrulestr } from './rrulestr'
 export {
