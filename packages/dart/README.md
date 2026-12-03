@@ -96,9 +96,68 @@ Supported beyond rrule.js:
 - Invalid values (outside RFC 5545's ranges) throw `ArgumentError` /
   `FormatException`.
 
-Not included: TZID, RRuleSet (expanding RDATE/EXDATE), BYEASTER, text (NLP). The RFC 8984
+Not included: TZID, RRuleSet (expanding RDATE/EXDATE), BYEASTER, parsing text (rrule.js `fromText`). The RFC 8984
 rule that the start is always the first occurrence (and counts towards
 `count`) is left to the caller.
+
+## Describing rules in words
+
+`describeRRule(options, locale:, hour12:, timeZone:, timeZones:)` describes a
+rule in English, German, Spanish, French, Italian or Brazilian Portuguese.
+`describeRRules(rules, …)` joins several rules of one event (a JSCalendar
+`recurrenceRules` list) with semicolons:
+
+```dart
+import 'package:morgen_rrule/morgen_rrule.dart';
+
+final rule = RRuleOptions.parseString(
+    'DTSTART:20250106T093000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1');
+describeRRule(rule, locale: 'de'); // "Monatlich am letzten Werktag"
+describeRRule(rule, locale: 'it'); // "Ogni mese l'ultimo giorno feriale"
+
+final js = RRuleOptions.fromJsCalendar(
+    {'frequency': 'weekly', 'interval': 2, 'byDay': [{'day': 'tu'}, {'day': 'th'}], 'count': 6},
+    DateTime.utc(2025, 1, 7, 9))!;
+describeRRule(js, locale: 'en'); // "Every 2 weeks on Tuesday and Thursday, 6 times"
+
+final utc = RRuleOptions.parseString(
+    'DTSTART:20250103T083000\nRRULE:FREQ=DAILY;BYHOUR=8;UNTIL=20270130T233000Z');
+describeRRule(utc, locale: 'en-GB', hour12: true, timeZone: 'Asia/Tokyo', timeZones: zones);
+// "Every day at 8:30 am, until 31 January 2027"
+```
+
+- **`locale`**: any locale (`'pt-BR'`, `'de_CH'`); other languages get
+  English. In English the region decides, as Intl does: "January 31, 2027"
+  and "9:30 AM" for `en`/`en-US`, "9:30 a.m." for `en-CA`, "31 January 2027"
+  and "9:30 am" for `en-GB`, `en-AU`, `en-IN` and the rest.
+- **`hour12`**: 12-hour times ("9:30 AM", Spanish "9:30 a. m."). The default
+  is 24-hour ("9:30", French "9 h 30"). Pass the user's app setting.
+- **`timeZone`** and **`timeZones`**: the event's time zone, and the
+  `TimeZones` conversions used by the JSCalendar functions. UNTIL is then read
+  as a UTC instant, as RFC 5545 requires for an event with a time zone, and its
+  date is shown in that zone. Without them, a UTC UNTIL shows its UTC date,
+  which can be a day early (Tokyo) or late (Los Angeles). Leave both out for
+  all-day and floating events, and for rules from `fromJsCalendar`, whose
+  `until` is already local.
+
+Every rule part is described: frequency and interval, weekdays ("every
+weekday" for Monday to Friday), nth weekdays, month days, months, year days,
+week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first
+rewritten into the simplest frequency with the same occurrences
+(`DAILY;BYDAY=MO` reads "Every week on Monday"). Only what the rule states is
+described: a weekly rule without BYDAY is "Every week", whatever its DTSTART.
+WKST and SKIP are not described.
+
+BYSETPOS reads "on the second Monday" when it picks among the days of BYDAY.
+When it picks among several times a day, among month days, or among the one
+day per period that DTSTART gives, the rule is described without it and
+then ", only the second occurrence of each month". More than 10 times of day
+are described by their hours, minutes and seconds, with ranges: "Every day
+during hours 9–17 at minutes 0 and 30".
+Weekday and month names are built in, so the package needs no `intl` data.
+
+The TypeScript package gives the same text for the same rule: both run the
+table in [`fixtures/describe/describe.json`](../../fixtures/describe/describe.json).
 
 ## Development
 

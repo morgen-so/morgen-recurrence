@@ -12,6 +12,11 @@ JSCalendar conversion, with their own format (described in the file).
 `conformance_test.dart` and `conformance.test.ts` don't read that folder.
 `conversion_test.dart` and `jscalendar.test.ts` run it instead.
 
+[`describe/`](describe) is the other exception: rule descriptions in en, de,
+es, fr, it and pt, run by `describe_test.dart` and `describe.test.ts`. Its
+texts are hand-reviewed wording decisions, not generated output: change a
+text there first, then both implementations.
+
 ## Case fields
 
 | field | meaning |

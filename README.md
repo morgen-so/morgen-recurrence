@@ -11,6 +11,8 @@ implementations that must produce **identical** results:
 Both run one shared conformance corpus, [`fixtures/`](fixtures), in CI, plus a
 differential fuzz job on fresh random rules. Both also convert recurrence to
 and from JSCalendar (RFC 8984; see [JSCalendar conversion](#jscalendar-conversion)).
+Both describe rules in words, identically, in English, German, Spanish, French,
+Italian and Brazilian Portuguese (`describeRRule`; see the package READMEs).
 Neither package contains time
 zone data: rules are expanded on floating (wall-clock) times, and the
 TypeScript package takes TZID conversions from an injected adapter (see
@@ -99,6 +101,7 @@ Performance work, with identical results (see the [benchmarks](#performance)):
 ```
 fixtures/               shared conformance corpus (JSON, one case per line)
 fixtures/conversion/    hand-written JSCalendar conversion cases
+fixtures/describe/      hand-reviewed rule descriptions in six languages (describeRRule)
 packages/ts/            @morgen-so/rrule: src/, test/ (rrule.js suite + conformance + API compat), bench/
 packages/dart/          morgen_rrule: lib/, test/ (focused tests + conformance), bench/
 tools/gen-fixtures.mjs  regenerates fixtures/ from the TypeScript package

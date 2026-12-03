@@ -22,6 +22,88 @@ schemas: what a project adapts (the frequency limit, a default `interval`,
 `null` for no recurrence, override components, provider writes) is in
 [What the caller adapts](../../README.md#what-the-caller-adapts).
 
+## Describing rules in words
+
+`describeRRule(rule, options)` describes a rule in English, German, Spanish,
+French, Italian or Brazilian Portuguese. `rule` is an `RRule`, its
+`origOptions` or an RRULE string. An `RRule`'s `options` are rejected: rrule.js
+fills them in from DTSTART (an `FREQ=MONTHLY;BYDAY=-1FR` rule gets `byhour` 9,
+`byminute` 30), so they no longer say what the rule says. `options` is a
+locale or `{ locale, hour12, timeZone, timeZones, dtstart }`.
+`describeRRules(rules, options)` joins several rules of one event with
+semicolons, for example an `RRuleSet`'s `rrules()`:
+
+```ts
+import { describeRRule, describeRRules, jsCalendarToRRule, JSCalendarRecurrenceRule } from '@morgen-so/rrule'
+
+describeRRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH;COUNT=6', 'en')
+// "Every 2 weeks on Tuesday and Thursday, 6 times"
+describeRRule('FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1', 'de')  // "Monatlich am letzten Werktag"
+describeRRule('FREQ=YEARLY;BYMONTH=11;BYDAY=4TH', 'fr')  // "Tous les ans le quatrième jeudi de novembre"
+describeRRule('FREQ=WEEKLY;BYDAY=MO;UNTIL=20270131', 'pt-BR')
+// "Toda semana na segunda-feira, até 31 de janeiro de 2027"
+describeRRule('FREQ=DAILY;BYHOUR=8;BYMINUTE=30;UNTIL=20270130T233000Z', {
+  locale: 'en-GB',
+  hour12: true,
+  timeZone: 'Asia/Tokyo',
+  timeZones, // the conversions passed to the JSCalendar functions
+})
+// "Every day at 8:30 am, until 31 January 2027"
+```
+
+- **`locale`**: any locale (`'pt-BR'`, `'de_CH'`); other languages get
+  English. In English the region decides, as `Intl` does: "January 31, 2027"
+  and "9:30 AM" for `en`/`en-US`, "9:30 a.m." for `en-CA`, "31 January 2027"
+  and "9:30 am" for `en-GB`, `en-AU`, `en-IN` and the rest.
+- **`hour12`**: 12-hour times ("9:30 AM", Spanish "9:30 a. m."). The default
+  is 24-hour ("9:30", French "9 h 30"). Pass the user's app setting.
+- **`timeZone`** and **`timeZones`**: the event's time zone, and the
+  `TimeZones` conversions. UNTIL is then read as a UTC instant, as RFC 5545
+  requires for an event with a time zone, and its date is shown in that zone.
+  Without them, a UTC UNTIL shows its UTC date. That date can be a day early
+  (Tokyo, 08:30 on January 31 is `20270130T233000Z`) or a day late (Los Angeles,
+  end of January 31 is `20270201T075959Z`). `timeZone` defaults to the TZID of
+  an `RRule`. Leave both out only when UNTIL is a local date or time: all-day
+  and floating events, and rules from `jsCalendarToRRule` with the default
+  `untilForm: 'local'`. With `untilForm: 'utc'` or `'zoned'`, pass the event's
+  zone and the conversions.
+- **`dtstart`**: the event's start (floating), for a rule without DTSTART such
+  as the output of `jsCalendarToRRule`. It gives the parts of a time of day the
+  rule leaves out: a 09:30 event's `BYMINUTE=30` is "at 9:30". Without a start
+  nothing is guessed ("at minute 30"). An `RRule` has its own.
+
+For a JSCalendar rule, convert it with `keepJsCalendarMeaning` and the event's
+start, so that the RRULE has the occurrences RFC 8984 gives it, and pass the
+start to `describeRRule` too. Without `keepJsCalendarMeaning` a yearly rule with
+only `byMonthDay` becomes an RRULE for every month:
+
+```ts
+const rule = { frequency: 'yearly', byMonthDay: [15] } satisfies JSCalendarRecurrenceRule
+const start = new Date('2025-03-15T09:00:00Z') // floating: 09:00 on March 15
+describeRRule(jsCalendarToRRule(rule)!) // "Every month on the 15th" (FREQ=YEARLY;BYMONTHDAY=15)
+describeRRule(jsCalendarToRRule(rule, { start, keepJsCalendarMeaning: true })!, { dtstart: start })
+// "Every year on March 15" (FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15)
+```
+
+Every rule part is described: frequency and interval, weekdays ("every
+weekday" for Monday to Friday), nth weekdays, month days, months, year days,
+week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first rewritten
+into the simplest frequency with the same occurrences (`DAILY;BYDAY=MO` reads
+"Every week on Monday"). Only what the rule states is described: a weekly
+rule without BYDAY is "Every week", whatever its DTSTART. WKST and SKIP are not
+described.
+
+BYSETPOS reads "on the second Monday" when it picks among the days of BYDAY.
+When it picks among several times a day, among month days, or among the one
+day per period that DTSTART gives, the rule is described without it and
+then ", only the second occurrence of each month". More than 10 times of day
+are described by their hours, minutes and seconds, with ranges: "Every day
+during hours 9–17 at minutes 0 and 30".
+
+The Dart package gives the same text for the same rule: both run the table in
+[`fixtures/describe/describe.json`](../../fixtures/describe/describe.json).
+rrule.js's English-only `toText()` is unchanged.
+
 All of rrule.js's documentation applies, with the differences below. Bugs 1–5
 are described in the [repository README](../../README.md#what-changes-compared-with-rrulejs-280).
 
