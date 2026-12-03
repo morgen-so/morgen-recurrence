@@ -107,7 +107,7 @@ describe('regional English follows Intl', () => {
     it(locale, () => {
       const date = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
       expect(describeRRule('FREQ=DAILY;UNTIL=20270131', locale)).toContain(date.format(Date.UTC(2027, 0, 31)))
-      const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'UTC' })
+      const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hourCycle: 'h12', timeZone: 'UTC' })
       expect(describeRRule('FREQ=DAILY;BYHOUR=17;BYMINUTE=5', { locale, hour12: true })).toContain(
         clock.format(Date.UTC(2025, 0, 1, 17, 5)).replace(/[\u00a0\u202f]/g, ' ')
       )
@@ -127,8 +127,9 @@ describe('built-in names match Intl', () => {
       expect(DESCRIBE_NAMES[lang].months).toEqual([...Array(12)].map((_, m) => month.format(utc(2024, m + 1, 1))))
     })
 
+    // hourCycle h12 (1 to 12): with hour12, older ICU data (Node 18 and 20) writes midnight as "0:05 AM" in de/es/fr/it/pt.
     it(`${lang} 12-hour times follow Intl`, () => {
-      const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'UTC' })
+      const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hourCycle: 'h12', timeZone: 'UTC' })
       for (const h of [0, 1, 9, 12, 13, 23]) {
         const text = describeRRule(`FREQ=DAILY;BYHOUR=${h};BYMINUTE=5`, { locale: lang, hour12: true })
         expect(text).toContain(clock.format(utc(2025, 1, 1, h, 5)).replace(/[\u00a0\u202f]/g, ' '))
