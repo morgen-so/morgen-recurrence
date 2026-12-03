@@ -38,9 +38,13 @@ const describeLanguages = ['en', 'de', 'es', 'fr', 'it', 'pt'];
 ///
 /// Only what the rule states is described: a weekly rule without BYDAY is
 /// "Every week", not "Every week on <DTSTART's weekday>". DTSTART is only
-/// read for the minute of a BYHOUR time. Not described: WKST, SKIP, BYSETPOS
-/// combined with BYMONTHDAY/BYYEARDAY/BYWEEKNO, and BYHOUR in
-/// MINUTELY/SECONDLY rules.
+/// read for the parts of a time of day the rule leaves out (the minute of a
+/// BYHOUR time). Not described: WKST and SKIP.
+///
+/// BYSETPOS reads "on the second Monday" when it picks days; otherwise the
+/// rule is described without it, followed by ", only the second occurrence
+/// of each month". More than 10 times of day are described by their hours,
+/// minutes and seconds ("during hours 9–17 at minutes 0 and 30").
 String describeRRule(RRuleOptions rule,
         {String locale = 'en', bool hour12 = false, String? timeZone, TimeZones? timeZones}) =>
     describeRRules([rule],
@@ -251,7 +255,7 @@ bool _isMonFri(List<int> days) => _sameList(days, _monFri);
 
 /// What an ordinal counts: a day, a weekday (Mon–Fri), one weekday, any of
 /// several weekdays, a week.
-enum _K { day, weekday, wd, days, week }
+enum _K { day, weekday, wd, days, week, occurrence }
 
 class _Noun {
   final _K k;
@@ -285,6 +289,21 @@ typedef _Time = (int, int, int?);
 String _describe(_Model m, _Lang l, bool hour12) {
   final f = m.freq;
   final monFri = _isMonFri(m.days);
+  // BYSETPOS picks among all occurrences of a period. It picks days ("the
+  // second Monday") only when each day has one time, and the period's days
+  // are all of its days that match BYDAY (and BYMONTH).
+  final daySetpos = m.setpos.isNotEmpty &&
+      f <= _weekly &&
+      m.nth.isEmpty &&
+      m.monthdays.isEmpty &&
+      m.yeardays.isEmpty &&
+      m.weeknos.isEmpty &&
+      m.hours.length <= 1 &&
+      m.minutes.length <= 1 &&
+      m.seconds.length <= 1 &&
+      !(f == _yearly && m.months.length > 1);
+  // Weekdays restricting month days or year days: ", if it's a Friday".
+  final filterDays = m.monthdays.isNotEmpty || m.yeardays.isNotEmpty;
   String andJoin(String a, String b) =>
       a.isNotEmpty && b.isNotEmpty ? '$a ${l.and} $b' : (a.isNotEmpty ? a : b);
   String head;
@@ -294,7 +313,7 @@ String _describe(_Model m, _Lang l, bool hour12) {
   // ", if it's a Friday" comes after the other parts that pick days.
   var filter = '';
 
-  if (f == _weekly && m.setpos.isEmpty) {
+  if (f == _weekly && !daySetpos) {
     daysUsed = true;
     if (m.days.isEmpty) {
       head = l.frame(f, m.interval);
@@ -317,9 +336,7 @@ String _describe(_Model m, _Lang l, bool hour12) {
     }
   }
 
-  if (m.setpos.isNotEmpty &&
-      m.nth.isEmpty &&
-      (m.days.isNotEmpty || (m.monthdays.isEmpty && m.yeardays.isEmpty && m.weeknos.isEmpty))) {
+  if (daySetpos) {
     final noun = m.days.isEmpty || m.days.length == 7
         ? const _Noun(_K.day)
         : monFri
@@ -344,15 +361,22 @@ String _describe(_Model m, _Lang l, bool hour12) {
         monthsUsed = true;
       }
     }
-    if (m.days.isNotEmpty && !daysUsed) filter = l.ifDays(m.days);
-    daysUsed = true;
-  } else if (m.nth.isNotEmpty) {
+  } else if (m.nth.isNotEmpty && !filterDays) {
     final nth = l.ordinals([for (final (n, wd) in m.nth) _Item(n, _Noun(_K.wd, wd: wd))]);
     parts.add(m.days.isNotEmpty && !daysUsed ? andJoin(l.onDays(m.days), nth) : nth);
     daysUsed = true;
     scope();
   }
-  if (m.days.isNotEmpty && !daysUsed) parts.add(monFri ? l.onWeekdays : l.onDays(m.days));
+  if (m.days.isNotEmpty && !daysUsed && !filterDays) {
+    parts.add(monFri ? l.onWeekdays : l.onDays(m.days));
+  }
+  if (filterDays && ((m.days.isNotEmpty && !daysUsed) || m.nth.isNotEmpty)) {
+    final nth = m.nth.isEmpty
+        ? ''
+        : l.nominal([for (final (n, wd) in m.nth) _Item(n, _Noun(_K.wd, wd: wd))], l.or) +
+            (f == _yearly && m.months.isEmpty ? ' ${l.ofYear}' : '');
+    filter = l.ifDays(daysUsed ? const [] : m.days, nth);
+  }
 
   if (m.yeardays.isNotEmpty) {
     parts.add(l.ordinals([for (final n in m.yeardays) _Item(n, const _Noun(_K.day))]));
@@ -371,27 +395,38 @@ String _describe(_Model m, _Lang l, bool hour12) {
   if (filter.isNotEmpty) parts.add(filter);
 
   final showSeconds = m.seconds.any((s) => s != 0);
-  final seconds = m.seconds.isNotEmpty ? m.seconds : [m.startSecond];
-  if (f <= _hourly && m.hours.isNotEmpty) {
+  if (f <= _daily
+      ? m.hours.isNotEmpty || m.minutes.isNotEmpty || m.seconds.isNotEmpty
+      : f == _hourly && m.hours.isNotEmpty) {
+    // Times of day: what the rule leaves out comes from DTSTART.
+    final hours = m.hours.isNotEmpty ? m.hours : [m.startHour];
     final minutes = m.minutes.isNotEmpty ? m.minutes : [m.startMinute];
-    parts.add(_clocks(
-        l,
-        [
-          for (final h in m.hours)
-            for (final mi in minutes)
-              for (final s in seconds) (h, mi, showSeconds ? s : null)
-        ],
-        hour12));
-  } else if (f <= _daily && m.minutes.isNotEmpty) {
-    parts.add(_clocks(
-        l,
-        [
-          for (final mi in m.minutes)
-            for (final s in seconds) (m.startHour, mi, showSeconds ? s : null)
-        ],
-        hour12));
-  } else if (f >= _hourly && m.minutes.isNotEmpty) {
-    parts.add(l.minutes(m.minutes));
+    final seconds =
+        showSeconds ? m.seconds : [m.seconds.isNotEmpty ? m.seconds.first : m.startSecond];
+    if (hours.length * minutes.length * seconds.length <= _maxClocks) {
+      parts.add(_clocks(
+          l,
+          [
+            for (final h in hours)
+              for (final mi in minutes)
+                for (final s in seconds) (h, mi, showSeconds ? s : null)
+          ],
+          hour12));
+    } else {
+      parts.add(l.hours(hours));
+      parts.add(l.minutes(minutes));
+      if (showSeconds) parts.add(l.seconds(seconds));
+    }
+  } else {
+    if (m.hours.isNotEmpty) parts.add(l.hours(m.hours));
+    if (m.minutes.isNotEmpty) parts.add(l.minutes(m.minutes));
+    if (m.seconds.isNotEmpty) parts.add(l.seconds(m.seconds));
+  }
+
+  if (m.setpos.isNotEmpty && !daySetpos) {
+    parts.add(', ${l.only} '
+        '${l.nominal([for (final n in m.setpos) _Item(n, const _Noun(_K.occurrence))], l.and)} '
+        '${l.each[f]}');
   }
 
   if (m.count != null) parts.add(l.count(m.count!));
@@ -405,6 +440,33 @@ String _describe(_Model m, _Lang l, bool hour12) {
   }
   return text.toString();
 }
+
+/// More times of day than this are described by their hours, minutes and seconds.
+const _maxClocks = 10;
+
+/// Runs of three or more consecutive numbers become ranges: 0–59.
+List<String> _ranges(List<int> ns) {
+  final out = <String>[];
+  for (var i = 0; i < ns.length;) {
+    var j = i;
+    while (j + 1 < ns.length && ns[j + 1] == ns[j] + 1) {
+      j++;
+    }
+    if (j - i >= 2) {
+      out.add('${ns[i]}–${ns[j]}');
+    } else {
+      for (var k = i; k <= j; k++) {
+        out.add('${ns[k]}');
+      }
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
+/// "a Monday or the first Friday": the parts of an ", if it's …" filter.
+String _either(String a, String b, String conj) =>
+    a.isNotEmpty && b.isNotEmpty ? '$a $conj $b' : (a.isNotEmpty ? a : b);
 
 /// "at 9:30 and 17:00": 12-hour clocks are "9:30 AM", with the language's AM and PM.
 String _clocks(_Lang l, List<_Time> times, bool hour12) {
@@ -426,6 +488,7 @@ String _clocks(_Lang l, List<_Time> times, bool hour12) {
 
 abstract class _Lang {
   String get and;
+  String get or;
 
   /// "every 2 weeks"
   String frame(int freq, int n);
@@ -458,8 +521,19 @@ abstract class _Lang {
   String inMonths(List<int> months);
   String get ofYear;
 
-  /// Weekdays filtering month days: ", if it's a Friday"
-  String ifDays(List<int> days);
+  /// As a subject, joined by [conj]: "the first Monday or the last Friday",
+  /// "the first and last occurrence"
+  String nominal(List<_Item> items, String conj);
+
+  /// Weekdays and nth weekdays ("the first Monday") filtering month days:
+  /// ", if it's a Friday"
+  String ifDays(List<int> days, String nth);
+
+  /// BYSETPOS that doesn't pick days: ", only the first occurrence of each month"
+  String get only;
+
+  /// "of each month", by frequency
+  List<String> get each;
 
   /// Positive week numbers: "in week 20"
   String weeks(List<int> weeks);
@@ -475,12 +549,21 @@ abstract class _Lang {
 
   /// Minutes of each hour: "at minute 30"
   String minutes(List<int> minutes);
+
+  /// Seconds of each minute: "at second 30"
+  String seconds(List<int> seconds);
+
+  /// Hours of each day: "during hour 9"
+  String hours(List<int> hours);
   String count(int n);
   String until(int year, int month, int day);
 }
 
 String _hm(_Time t) => '${t.$1}:${_pad(t.$2)}${t.$3 == null ? '' : ':${_pad(t.$3!)}'}';
 String _numbers(List<int> ns, String conj) => _join([for (final n in ns) '$n'], conj);
+
+/// "0 and 30", "0–59": a number list with ranges.
+String _numberRanges(List<int> ns, String conj) => _join(_ranges(ns), conj);
 
 // ----------------------------------------------------------------------------- en
 
@@ -511,6 +594,7 @@ String _enNoun(_Noun noun) => switch (noun.k) {
       _K.wd => _enDays[noun.wd],
       _K.days => _join([for (final d in noun.wds) _enDays[d]], 'or'),
       _K.week => 'week',
+      _K.occurrence => 'occurrence',
     };
 
 String _enMonthList(List<int> months) => _join([for (final m in months) _enMonths[m - 1]], 'and');
@@ -518,6 +602,8 @@ String _enMonthList(List<int> months) => _join([for (final m in months) _enMonth
 class _En extends _Lang {
   @override
   final and = 'and';
+  @override
+  final or = 'or';
   @override
   String frame(int f, int n) => n == 1 ? 'every ${_enUnits[f]}' : 'every $n ${_enUnits[f]}s';
   @override
@@ -551,9 +637,18 @@ class _En extends _Lang {
   @override
   final ofYear = 'of the year';
   @override
-  String ifDays(List<int> days) => ", if it's a ${_isMonFri(days) ? 'weekday' : _join([
-          for (final d in days) _enDays[d]
-        ], 'or')}";
+  String nominal(List<_Item> items, String conj) => _allSameNoun(items)
+      ? 'the ${_join([for (final i in items) _enOrdinal(i.n)], conj)} ${_enNoun(items.first.noun)}'
+      : _join([for (final i in items) 'the ${_enOrdinal(i.n)} ${_enNoun(i.noun)}'], conj);
+  @override
+  String ifDays(List<int> days, String nth) =>
+      ", if it's ${_either(days.isEmpty ? '' : 'a ${_isMonFri(days) ? 'weekday' : _join([
+              for (final d in days) _enDays[d]
+            ], 'or')}', nth, 'or')}";
+  @override
+  final only = 'only';
+  @override
+  final each = [for (final u in _enUnits) 'of each $u'];
   @override
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'in week ${weeks.first}' : 'in weeks ${_numbers(weeks, 'and')}';
@@ -561,7 +656,13 @@ class _En extends _Lang {
   String times(List<String> clocks, bool one) => 'at ${_join(clocks, 'and')}';
   @override
   String minutes(List<int> ms) =>
-      ms.length == 1 ? 'at minute ${ms.first}' : 'at minutes ${_numbers(ms, 'and')}';
+      ms.length == 1 ? 'at minute ${ms.first}' : 'at minutes ${_numberRanges(ms, 'and')}';
+  @override
+  String seconds(List<int> ss) =>
+      ss.length == 1 ? 'at second ${ss.first}' : 'at seconds ${_numberRanges(ss, 'and')}';
+  @override
+  String hours(List<int> hs) =>
+      hs.length == 1 ? 'during hour ${hs.first}' : 'during hours ${_numberRanges(hs, 'and')}';
   @override
   String count(int n) => n == 1 ? ', once' : ', $n times';
   @override
@@ -619,7 +720,11 @@ String _deNoun(_Noun noun) => switch (noun.k) {
       _K.wd => _deDays[noun.wd],
       _K.days => _join([for (final d in noun.wds) _deDays[d]], 'oder'),
       _K.week => 'Kalenderwoche',
+      _K.occurrence => 'Termin',
     };
+
+/// Nominative after "der": erste, letzte, 6.
+String _deNominative(int n) => _deOrdinal(n).replaceFirst(RegExp(r'en$'), 'e');
 
 String _deMonthList(List<int> months) => _join([for (final m in months) _deMonths[m - 1]], 'und');
 String _deDots(List<int> days) => _join([for (final d in days) '$d.'], 'und');
@@ -627,6 +732,8 @@ String _deDots(List<int> days) => _join([for (final d in days) '$d.'], 'und');
 class _De extends _Lang {
   @override
   final and = 'und';
+  @override
+  final or = 'oder';
   @override
   String frame(int f, int n) => n == 1 ? _deEvery[f] : 'alle $n ${_deUnits[f]}';
   @override
@@ -657,9 +764,34 @@ class _De extends _Lang {
   @override
   final ofYear = 'des Jahres';
   @override
-  String ifDays(List<int> days) => ', wenn es ein ${_isMonFri(days) ? 'Werktag' : _join([
-          for (final d in days) _deDays[d]
-        ], 'oder')} ist';
+  String nominal(List<_Item> items, String conj) {
+    String art(_Noun noun) => noun.k == _K.week ? 'die' : 'der';
+    if (_allSameNoun(items)) {
+      return '${art(items.first.noun)} ${_join([
+            for (final i in items) _deNominative(i.n)
+          ], conj)} ${_deNoun(items.first.noun)}';
+    }
+    return _join(
+        [for (final i in items) '${art(i.noun)} ${_deNominative(i.n)} ${_deNoun(i.noun)}'], conj);
+  }
+
+  @override
+  String ifDays(List<int> days, String nth) =>
+      ', wenn es ${_either(days.isEmpty ? '' : 'ein ${_isMonFri(days) ? 'Werktag' : _join([
+              for (final d in days) _deDays[d]
+            ], 'oder')}', nth, 'oder')} ist';
+  @override
+  final only = 'nur';
+  @override
+  final each = const [
+    'jedes Jahres',
+    'jedes Monats',
+    'jeder Woche',
+    'jedes Tages',
+    'jeder Stunde',
+    'jeder Minute',
+    'jeder Sekunde'
+  ];
   @override
   String weeks(List<int> weeks) => weeks.length == 1
       ? 'in Kalenderwoche ${weeks.first}'
@@ -668,7 +800,13 @@ class _De extends _Lang {
   String times(List<String> clocks, bool one) => 'um ${_join(clocks, 'und')}';
   @override
   String minutes(List<int> ms) =>
-      ms.length == 1 ? 'zur Minute ${ms.first}' : 'zu den Minuten ${_numbers(ms, 'und')}';
+      ms.length == 1 ? 'zur Minute ${ms.first}' : 'zu den Minuten ${_numberRanges(ms, 'und')}';
+  @override
+  String seconds(List<int> ss) =>
+      ss.length == 1 ? 'zur Sekunde ${ss.first}' : 'zu den Sekunden ${_numberRanges(ss, 'und')}';
+  @override
+  String hours(List<int> hs) =>
+      hs.length == 1 ? 'in der Stunde ${hs.first}' : 'in den Stunden ${_numberRanges(hs, 'und')}';
   @override
   String count(int n) => n == 1 ? ', einmal' : ', $n-mal';
   @override
@@ -694,6 +832,25 @@ abstract class _Romance extends _Lang {
   /// A preposition that comes once before grouped ordinals: "en la primera y
   /// la última semana".
   String prep(_Noun noun) => '';
+
+  /// The article of a subject before [word]: "le ", "l'", "la ", "o "…
+  String subjectArticle(String word, bool fem);
+
+  @override
+  String nominal(List<_Item> items, String conj) {
+    final ords = [for (final i in items) ordinal(i.n, noun(i.noun).$2)];
+    if (_allSameNoun(items) && ords.every((o) => o.$2.isEmpty)) {
+      final (name, fem) = noun(items.first.noun);
+      return '${_join([for (final o in ords) subjectArticle(o.$1, fem) + o.$1], conj)} $name';
+    }
+    final described = <String>[];
+    for (var x = 0; x < items.length; x++) {
+      final (name, fem) = noun(items[x].noun);
+      final (w, suffix) = ords[x];
+      described.add('${subjectArticle(w, fem)}$w $name$suffix');
+    }
+    return _join(described, conj);
+  }
 
   @override
   String ordinals(List<_Item> items) {
@@ -745,6 +902,8 @@ class _Fr extends _Romance {
   @override
   final and = 'et';
   @override
+  final or = 'ou';
+  @override
   String frame(int f, int n) => n == 1 ? _frEvery[f] : _frUnits[f].replaceFirst('#', '$n');
   @override
   final everyWeekday = 'tous les jours ouvrés';
@@ -782,7 +941,10 @@ class _Fr extends _Romance {
         _K.wd => (_frDays[noun.wd], false),
         _K.days => (_join([for (final d in noun.wds) _frDays[d]], 'ou'), false),
         _K.week => ('semaine', true),
+        _K.occurrence => ('occurrence', true),
       };
+  @override
+  String subjectArticle(String word, bool fem) => article(const _Noun(_K.day), word, fem);
   @override
   String monthdays(List<int> days) => _join([for (final d in days) 'le ${_frDay(d)}'], 'et');
   @override
@@ -796,9 +958,22 @@ class _Fr extends _Romance {
   @override
   final ofYear = "de l'année";
   @override
-  String ifDays(List<int> days) => ", si c'est un ${_isMonFri(days) ? 'jour ouvré' : _join([
-          for (final d in days) _frDays[d]
-        ], 'ou')}";
+  String ifDays(List<int> days, String nth) =>
+      ", si c'est ${_either(days.isEmpty ? '' : 'un ${_isMonFri(days) ? 'jour ouvré' : _join([
+              for (final d in days) _frDays[d]
+            ], 'ou')}', nth, 'ou')}";
+  @override
+  final only = 'uniquement';
+  @override
+  final each = const [
+    'de chaque année',
+    'de chaque mois',
+    'de chaque semaine',
+    'de chaque jour',
+    'de chaque heure',
+    'de chaque minute',
+    'de chaque seconde'
+  ];
   @override
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'en semaine ${weeks.first}' : 'en semaines ${_numbers(weeks, 'et')}';
@@ -808,7 +983,14 @@ class _Fr extends _Romance {
   String times(List<String> clocks, bool one) => 'à ${_join(clocks, 'et')}';
   @override
   String minutes(List<int> ms) =>
-      ms.length == 1 ? 'à la minute ${ms.first}' : 'aux minutes ${_numbers(ms, 'et')}';
+      ms.length == 1 ? 'à la minute ${ms.first}' : 'aux minutes ${_numberRanges(ms, 'et')}';
+  @override
+  String seconds(List<int> ss) =>
+      ss.length == 1 ? 'à la seconde ${ss.first}' : 'aux secondes ${_numberRanges(ss, 'et')}';
+  @override
+  String hours(List<int> hs) => hs.length == 1
+      ? "pendant l'heure ${hs.first}"
+      : 'pendant les heures ${_numberRanges(hs, 'et')}';
   @override
   String count(int n) => ', $n fois';
   @override
@@ -842,6 +1024,8 @@ class _Es extends _Romance {
   @override
   final and = 'y';
   @override
+  final or = 'o';
+  @override
   String frame(int f, int n) => n == 1 ? _esEvery[f] : 'cada $n ${_esUnits[f]}';
   @override
   final everyWeekday = 'todos los días laborables';
@@ -871,7 +1055,10 @@ class _Es extends _Romance {
         _K.wd => (_esDays[noun.wd], false),
         _K.days => (_join([for (final d in noun.wds) _esDays[d]], 'o'), false),
         _K.week => ('semana', true),
+        _K.occurrence => ('repetición', true),
       };
+  @override
+  String subjectArticle(String word, bool fem) => fem ? 'la ' : 'el ';
   @override
   String monthdays(List<int> days) =>
       days.length == 1 ? 'el día ${days.first}' : 'los días ${_numbers(days, 'y')}';
@@ -885,9 +1072,22 @@ class _Es extends _Romance {
   @override
   final ofYear = 'del año';
   @override
-  String ifDays(List<int> days) => ', si es ${_isMonFri(days) ? 'un día laborable' : _join([
-          for (final d in days) _esDays[d]
-        ], 'o')}';
+  String ifDays(List<int> days, String nth) =>
+      ', si es ${_either(days.isEmpty ? '' : _isMonFri(days) ? 'un día laborable' : _join([
+              for (final d in days) _esDays[d]
+            ], 'o'), nth, 'o')}';
+  @override
+  final only = 'solo';
+  @override
+  final each = const [
+    'de cada año',
+    'de cada mes',
+    'de cada semana',
+    'de cada día',
+    'de cada hora',
+    'de cada minuto',
+    'de cada segundo'
+  ];
   @override
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'en la semana ${weeks.first}' : 'en las semanas ${_numbers(weeks, 'y')}';
@@ -897,7 +1097,14 @@ class _Es extends _Romance {
   String times(List<String> clocks, bool one) => '${one ? 'a la' : 'a las'} ${_join(clocks, 'y')}';
   @override
   String minutes(List<int> ms) =>
-      ms.length == 1 ? 'en el minuto ${ms.first}' : 'en los minutos ${_numbers(ms, 'y')}';
+      ms.length == 1 ? 'en el minuto ${ms.first}' : 'en los minutos ${_numberRanges(ms, 'y')}';
+  @override
+  String seconds(List<int> ss) =>
+      ss.length == 1 ? 'en el segundo ${ss.first}' : 'en los segundos ${_numberRanges(ss, 'y')}';
+  @override
+  String hours(List<int> hs) => hs.length == 1
+      ? 'durante la hora ${hs.first}'
+      : 'durante las horas ${_numberRanges(hs, 'y')}';
   @override
   String count(int n) => n == 1 ? ', 1 vez' : ', $n veces';
   @override
@@ -944,6 +1151,8 @@ class _It extends _Romance {
   @override
   final and = 'e';
   @override
+  final or = 'o';
+  @override
   String frame(int f, int n) => n == 1 ? _itEvery[f] : 'ogni $n ${_itUnits[f]}';
   @override
   final everyWeekday = 'ogni giorno feriale';
@@ -988,7 +1197,14 @@ class _It extends _Romance {
         _K.wd => (_itDays[noun.wd], noun.wd == 6),
         _K.days => (_join([for (final d in noun.wds) _itDays[d]], 'o'), noun.wds.first == 6),
         _K.week => ('settimana', true),
+        _K.occurrence => ('occorrenza', true),
       };
+  @override
+  String subjectArticle(String word, bool fem) => _itElides(word)
+      ? "l'"
+      : fem
+          ? 'la '
+          : 'il ';
   @override
   String monthdays(List<int> days) =>
       days.length == 1 ? 'il giorno ${days.first}' : 'i giorni ${_numbers(days, 'e')}';
@@ -1002,9 +1218,22 @@ class _It extends _Romance {
   @override
   final ofYear = "dell'anno";
   @override
-  String ifDays(List<int> days) => ', se è ${_isMonFri(days) ? 'un giorno feriale' : _join([
-          for (final d in days) _itDays[d]
-        ], 'o')}';
+  String ifDays(List<int> days, String nth) =>
+      ', se è ${_either(days.isEmpty ? '' : _isMonFri(days) ? 'un giorno feriale' : _join([
+              for (final d in days) _itDays[d]
+            ], 'o'), nth, 'o')}';
+  @override
+  final only = 'solo';
+  @override
+  final each = const [
+    'di ogni anno',
+    'di ogni mese',
+    'di ogni settimana',
+    'di ogni giorno',
+    'di ogni ora',
+    'di ogni minuto',
+    'di ogni secondo'
+  ];
   @override
   String weeks(List<int> weeks) => weeks.length == 1
       ? 'nella settimana ${weeks.first}'
@@ -1013,7 +1242,13 @@ class _It extends _Romance {
   String times(List<String> clocks, bool one) => '${one ? "all'" : 'alle '}${_join(clocks, 'e')}';
   @override
   String minutes(List<int> ms) =>
-      ms.length == 1 ? 'al minuto ${ms.first}' : 'ai minuti ${_numbers(ms, 'e')}';
+      ms.length == 1 ? 'al minuto ${ms.first}' : 'ai minuti ${_numberRanges(ms, 'e')}';
+  @override
+  String seconds(List<int> ss) =>
+      ss.length == 1 ? 'al secondo ${ss.first}' : 'ai secondi ${_numberRanges(ss, 'e')}';
+  @override
+  String hours(List<int> hs) =>
+      hs.length == 1 ? "durante l'ora ${hs.first}" : 'durante le ore ${_numberRanges(hs, 'e')}';
   @override
   String count(int n) => n == 1 ? ', 1 volta' : ', $n volte';
   @override
@@ -1052,6 +1287,8 @@ class _Pt extends _Romance {
   @override
   final and = 'e';
   @override
+  final or = 'ou';
+  @override
   String frame(int f, int n) => n == 1 ? _ptEvery[f] : 'a cada $n ${_ptUnits[f]}';
   @override
   final everyWeekday = 'todos os dias úteis';
@@ -1084,7 +1321,10 @@ class _Pt extends _Romance {
         _K.wd => (_ptDays[noun.wd], _ptFem(noun.wd)),
         _K.days => (_join([for (final d in noun.wds) _ptDays[d]], 'ou'), _ptFem(noun.wds.first)),
         _K.week => ('semana', true),
+        _K.occurrence => ('ocorrência', true),
       };
+  @override
+  String subjectArticle(String word, bool fem) => fem ? 'a ' : 'o ';
   @override
   String monthdays(List<int> days) => days.length == 1
       ? 'no dia ${_ptDay(days.first)}'
@@ -1102,9 +1342,22 @@ class _Pt extends _Romance {
   @override
   final ofYear = 'do ano';
   @override
-  String ifDays(List<int> days) => ', se for ${_isMonFri(days) ? 'um dia útil' : _join([
-          for (final d in days) _ptDays[d]
-        ], 'ou')}';
+  String ifDays(List<int> days, String nth) =>
+      ', se for ${_either(days.isEmpty ? '' : _isMonFri(days) ? 'um dia útil' : _join([
+              for (final d in days) _ptDays[d]
+            ], 'ou'), nth, 'ou')}';
+  @override
+  final only = 'somente';
+  @override
+  final each = const [
+    'de cada ano',
+    'de cada mês',
+    'de cada semana',
+    'de cada dia',
+    'de cada hora',
+    'de cada minuto',
+    'de cada segundo'
+  ];
   @override
   String weeks(List<int> weeks) =>
       weeks.length == 1 ? 'na semana ${weeks.first}' : 'nas semanas ${_numbers(weeks, 'e')}';
@@ -1112,7 +1365,13 @@ class _Pt extends _Romance {
   String times(List<String> clocks, bool one) => '${one ? 'à' : 'às'} ${_join(clocks, 'e')}';
   @override
   String minutes(List<int> ms) =>
-      ms.length == 1 ? 'no minuto ${ms.first}' : 'nos minutos ${_numbers(ms, 'e')}';
+      ms.length == 1 ? 'no minuto ${ms.first}' : 'nos minutos ${_numberRanges(ms, 'e')}';
+  @override
+  String seconds(List<int> ss) =>
+      ss.length == 1 ? 'no segundo ${ss.first}' : 'nos segundos ${_numberRanges(ss, 'e')}';
+  @override
+  String hours(List<int> hs) =>
+      hs.length == 1 ? 'durante a hora ${hs.first}' : 'durante as horas ${_numberRanges(hs, 'e')}';
   @override
   String count(int n) => n == 1 ? ', 1 vez' : ', $n vezes';
   @override

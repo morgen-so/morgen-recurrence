@@ -58,10 +58,19 @@ export interface DescribeOptions {
  *
  * Only what the rule states is described: a weekly rule without BYDAY is
  * "Every week", not "Every week on <DTSTART's weekday>". DTSTART is only read
- * for the minute of a BYHOUR time. UNTIL is written with its own date fields,
- * or in the event's time zone when [DescribeOptions.timeZone] is given. Not
- * described: WKST, SKIP/RSCALE, BYSETPOS combined with
- * BYMONTHDAY/BYYEARDAY/BYWEEKNO, and BYHOUR in MINUTELY/SECONDLY rules.
+ * for the parts of a time of day the rule leaves out (the minute of a BYHOUR
+ * time). UNTIL is written with its own date fields, or in the event's time
+ * zone when [DescribeOptions.timeZone] is given. Not described: WKST and
+ * SKIP/RSCALE.
+ *
+ * BYSETPOS reads "on the second Monday" when it picks days; otherwise the rule
+ * is described without it, followed by ", only the second occurrence of each
+ * month". More than 10 times of day are described by their hours, minutes and
+ * seconds ("during hours 9–17 at minutes 0 and 30").
+ *
+ * Pass the rule as written: an RRule, its `origOptions` or an RRULE string.
+ * An RRule's `options` are rrule.js's internal form, filled in from DTSTART, and
+ * are rejected.
  *
  * Portuguese is Brazilian.
  */
@@ -137,6 +146,11 @@ function toModel(rule: DescribableRule, options: DescribeOptions): Model {
   const o: Partial<Options> =
     rule instanceof RRule ? rule.origOptions : typeof rule === 'string' ? RRule.parseString(rule) : rule
   if (o.freq === undefined || o.freq === null) throw new Error('A rule needs a frequency')
+  // rrule.js's parsed options (RRule.options): BYDAY with an nth is moved to
+  // bynweekday and DTSTART's time fills byhour/byminute/bysecond, so the rule
+  // as written can't be told apart any more.
+  if (Array.isArray(o.bynmonthday) || Array.isArray(o.bynweekday))
+    throw new Error('describeRRule needs the rule as written: pass the RRule, its origOptions or an RRULE string, not RRule.options')
   const days: number[] = []
   const nth: [number, number][] = []
   for (const d of list(o.byweekday)) {
@@ -156,7 +170,7 @@ function toModel(rule: DescribableRule, options: DescribeOptions): Model {
     until: until ? [until.getUTCFullYear(), until.getUTCMonth() + 1, until.getUTCDate()] : null,
     setpos: list(o.bysetpos),
     months: list(o.bymonth),
-    monthdays: list(o.bymonthday).concat(list(o.bynmonthday)),
+    monthdays: list(o.bymonthday),
     yeardays: list(o.byyearday),
     weeknos: list(o.byweekno),
     days,
@@ -257,6 +271,7 @@ type Noun =
   | { k: 'wd'; wd: number }
   | { k: 'days'; wds: number[] }
   | { k: 'week' }
+  | { k: 'occurrence' }
 interface Item {
   n: number
   noun: Noun
@@ -283,6 +298,22 @@ type Time = [number, number, number | null]
 function describe(m: Model, l: Lang, hour12: boolean): string {
   const F = m.freq
   const monFri = sameList(m.days, MON_FRI)
+  // BYSETPOS picks among all occurrences of a period. It picks days ("the
+  // second Monday") only when each day has one time, and the period's days are
+  // all of its days that match BYDAY (and BYMONTH).
+  const daySetpos =
+    m.setpos.length > 0 &&
+    F <= WEEKLY &&
+    !m.nth.length &&
+    !m.monthdays.length &&
+    !m.yeardays.length &&
+    !m.weeknos.length &&
+    m.hours.length <= 1 &&
+    m.minutes.length <= 1 &&
+    m.seconds.length <= 1 &&
+    !(F === YEARLY && m.months.length > 1)
+  // Weekdays restricting month days or year days: ", if it's a Friday".
+  const filterDays = m.monthdays.length > 0 || m.yeardays.length > 0
   const andJoin = (a: string, b: string) => (a && b ? `${a} ${l.and} ${b}` : a || b)
   let head: string
   const parts: string[] = []
@@ -291,7 +322,7 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
   // ", if it's a Friday" comes after the other parts that pick days.
   let filter = ''
 
-  if (F === WEEKLY && !m.setpos.length) {
+  if (F === WEEKLY && !daySetpos) {
     daysUsed = true
     if (!m.days.length) head = l.frame(F, m.interval)
     else if (monFri) head = m.interval === 1 ? l.everyWeekday : `${l.frame(F, m.interval)} ${l.onWeekdays}`
@@ -310,7 +341,7 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
     }
   }
 
-  if (m.setpos.length && !m.nth.length && (m.days.length || (!m.monthdays.length && !m.yeardays.length && !m.weeknos.length))) {
+  if (daySetpos) {
     const noun: Noun = !m.days.length || m.days.length === 7
       ? { k: 'day' }
       : monFri
@@ -336,15 +367,20 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
         monthsUsed = true
       }
     }
-    if (m.days.length && !daysUsed) filter = l.ifDays(m.days)
-    daysUsed = true
-  } else if (m.nth.length) {
+  } else if (m.nth.length && !filterDays) {
     const nth = l.ordinals(m.nth.map(([n, wd]) => ({ n, noun: { k: 'wd', wd } })))
     parts.push(m.days.length && !daysUsed ? andJoin(l.onDays(m.days), nth) : nth)
     daysUsed = true
     scope()
   }
-  if (m.days.length && !daysUsed) parts.push(monFri ? l.onWeekdays : l.onDays(m.days))
+  if (m.days.length && !daysUsed && !filterDays) parts.push(monFri ? l.onWeekdays : l.onDays(m.days))
+  if (filterDays && ((m.days.length && !daysUsed) || m.nth.length)) {
+    const nth = m.nth.length
+      ? l.nominal(m.nth.map(([n, wd]) => ({ n, noun: { k: 'wd', wd } })), l.or) +
+        (F === YEARLY && !m.months.length ? ` ${l.ofYear}` : '')
+      : ''
+    filter = l.ifDays(daysUsed ? [] : m.days, nth)
+  }
 
   if (m.yeardays.length) {
     parts.push(l.ordinals(m.yeardays.map((n) => ({ n, noun: { k: 'day' } }))))
@@ -363,22 +399,28 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
   if (m.months.length && !monthsUsed) parts.push(l.inMonths(m.months))
   if (filter) parts.push(filter)
 
-  if (F <= HOURLY && m.hours.length) {
-    const showSeconds = m.seconds.some((s) => s !== 0)
+  const showSeconds = m.seconds.some((s) => s !== 0)
+  if (F <= DAILY ? m.hours.length || m.minutes.length || m.seconds.length : F === HOURLY && m.hours.length) {
+    // Times of day: what the rule leaves out comes from DTSTART.
+    const hours = m.hours.length ? m.hours : [m.startHour]
     const minutes = m.minutes.length ? m.minutes : [m.startMinute]
-    const seconds = m.seconds.length ? m.seconds : [m.startSecond]
-    const times: Time[] = []
-    for (const h of m.hours) for (const mi of minutes) for (const s of seconds) times.push([h, mi, showSeconds ? s : null])
-    parts.push(clocks(l, times, hour12))
-  } else if (F <= DAILY && m.minutes.length) {
-    const showSeconds = m.seconds.some((s) => s !== 0)
-    const seconds = m.seconds.length ? m.seconds : [m.startSecond]
-    const times: Time[] = []
-    for (const mi of m.minutes) for (const s of seconds) times.push([m.startHour, mi, showSeconds ? s : null])
-    parts.push(clocks(l, times, hour12))
-  } else if (F >= HOURLY && m.minutes.length) {
-    parts.push(l.minutes(m.minutes))
+    const seconds = showSeconds ? m.seconds : [m.seconds.length ? m.seconds[0] : m.startSecond]
+    if (hours.length * minutes.length * seconds.length <= MAX_CLOCKS) {
+      const times: Time[] = []
+      for (const h of hours) for (const mi of minutes) for (const s of seconds) times.push([h, mi, showSeconds ? s : null])
+      parts.push(clocks(l, times, hour12))
+    } else {
+      parts.push(l.hours(hours), l.minutes(minutes))
+      if (showSeconds) parts.push(l.seconds(seconds))
+    }
+  } else {
+    if (m.hours.length) parts.push(l.hours(m.hours))
+    if (m.minutes.length) parts.push(l.minutes(m.minutes))
+    if (m.seconds.length) parts.push(l.seconds(m.seconds))
   }
+
+  if (m.setpos.length && !daySetpos)
+    parts.push(`, ${l.only} ${l.nominal(m.setpos.map((n) => ({ n, noun: { k: 'occurrence' } })), l.and)} ${l.each[F]}`)
 
   if (m.count !== null) parts.push(l.count(m.count))
   if (m.until) parts.push(l.until(m.until[0], m.until[1], m.until[2]))
@@ -386,6 +428,22 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
   let text = head
   for (const p of parts) if (p) text += p.charAt(0) === ',' ? p : ' ' + p
   return text
+}
+
+/** More times of day than this are described by their hours, minutes and seconds. */
+const MAX_CLOCKS = 10
+
+/** Runs of three or more consecutive numbers become ranges: 0–59. */
+function ranges(ns: number[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < ns.length; ) {
+    let j = i
+    while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1) j++
+    if (j - i >= 2) out.push(`${ns[i]}–${ns[j]}`)
+    else for (let k = i; k <= j; k++) out.push(String(ns[k]))
+    i = j + 1
+  }
+  return out
 }
 
 /** "at 9:30 and 17:00": 12-hour clocks are "9:30 AM", with the language's AM and PM. */
@@ -405,6 +463,7 @@ function clocks(l: Lang, times: Time[], hour12: boolean): string {
 
 interface Lang {
   and: string
+  or: string
   /** "every 2 weeks" */
   frame(freq: number, n: number): string
   /** "every weekday" (Monday to Friday), as a whole rule. */
@@ -426,8 +485,14 @@ interface Lang {
   /** "in January and July" */
   inMonths(months: number[]): string
   ofYear: string
-  /** Weekdays filtering month days: ", if it's a Friday" */
-  ifDays(days: number[]): string
+  /** As a subject, joined by [conj]: "the first Monday or the last Friday", "the first and last occurrence" */
+  nominal(items: Item[], conj: string): string
+  /** Weekdays and nth weekdays ("the first Monday") filtering month days: ", if it's a Friday" */
+  ifDays(days: number[], nth: string): string
+  /** BYSETPOS that doesn't pick days: ", only the first occurrence of each month" */
+  only: string
+  /** "of each month", by frequency */
+  each: string[]
   /** Positive week numbers: "in week 20" */
   weeks(weeks: number[]): string
   /** "9:30" on the 24-hour clock */
@@ -438,9 +503,45 @@ interface Lang {
   times(clocks: string[], one: boolean): string
   /** Minutes of each hour: "at minute 30" */
   minutes(minutes: number[]): string
+  /** Seconds of each minute: "at second 30" */
+  seconds(seconds: number[]): string
+  /** Hours of each day: "during hour 9" */
+  hours(hours: number[]): string
   count(n: number): string
   until(year: number, month: number, day: number): string
 }
+
+/** "0 and 30", "0–59": a number list with ranges. */
+const numbers = (ns: number[], conj: string) => join(ranges(ns), conj)
+
+/**
+ * Ordinals with their article, as a subject ("le premier lundi ou le dernier
+ * vendredi"), in French, Spanish, Italian and Portuguese.
+ */
+function romanceNominal(
+  items: Item[],
+  conj: string,
+  ordinal: (n: number, fem: boolean) => [string, string],
+  noun: (noun: Noun) => [string, boolean],
+  article: (word: string, fem: boolean) => string
+): string {
+  const ords = items.map((i) => ordinal(i.n, noun(i.noun)[1]))
+  if (allSameNoun(items) && ords.every(([, s]) => !s)) {
+    const [name, fem] = noun(items[0].noun)
+    return `${join(ords.map(([w]) => article(w, fem) + w), conj)} ${name}`
+  }
+  return join(
+    items.map((i, x) => {
+      const [name, fem] = noun(i.noun)
+      const [w, suffix] = ords[x]
+      return `${article(w, fem)}${w} ${name}${suffix}`
+    }),
+    conj
+  )
+}
+
+/** "a Monday or the first Friday": the parts of an ", if it's …" filter. */
+const either = (a: string, b: string, conj: string) => (a && b ? `${a} ${conj} ${b}` : a || b)
 
 const hm = ([h, m, s]: Time) => `${h}:${pad(m)}` + (s === null ? '' : `:${pad(s)}`)
 const isMonFri = (days: number[]) => sameList(days, MON_FRI)
@@ -476,6 +577,8 @@ function enNoun(noun: Noun): string {
       return join(noun.wds.map((d) => EN_DAYS[d]), 'or')
     case 'week':
       return 'week'
+    case 'occurrence':
+      return 'occurrence'
   }
 }
 
@@ -483,6 +586,7 @@ const EN_UNITS = ['year', 'month', 'week', 'day', 'hour', 'minute', 'second']
 
 const en: Lang = {
   and: 'and',
+  or: 'or',
   frame: (f, n) => (n === 1 ? `every ${EN_UNITS[f]}` : `every ${n} ${EN_UNITS[f]}s`),
   everyWeekday: 'every weekday',
   weeklyOn: (days, n) => `${en.frame(WEEKLY, n)} ${en.onDays(days)}`,
@@ -498,12 +602,21 @@ const en: Lang = {
   ofMonths: (months) => `of ${join(months.map((m) => EN_MONTHS[m - 1]), 'and')}`,
   inMonths: (months) => `in ${join(months.map((m) => EN_MONTHS[m - 1]), 'and')}`,
   ofYear: 'of the year',
-  ifDays: (days) => `, if it's a ${isMonFri(days) ? 'weekday' : join(days.map((d) => EN_DAYS[d]), 'or')}`,
+  nominal: (items, conj) =>
+    allSameNoun(items)
+      ? `the ${join(items.map((i) => enOrdinal(i.n)), conj)} ${enNoun(items[0].noun)}`
+      : join(items.map((i) => `the ${enOrdinal(i.n)} ${enNoun(i.noun)}`), conj),
+  ifDays: (days, nth) =>
+    `, if it's ${either(days.length ? `a ${isMonFri(days) ? 'weekday' : join(days.map((d) => EN_DAYS[d]), 'or')}` : '', nth, 'or')}`,
+  only: 'only',
+  each: EN_UNITS.map((u) => `of each ${u}`),
   weeks: (weeks) => (weeks.length === 1 ? `in week ${weeks[0]}` : `in weeks ${join(weeks.map(String), 'and')}`),
   clock: hm,
   ampm: ['AM', 'PM'],
   times: (clocks) => `at ${join(clocks, 'and')}`,
-  minutes: (ms) => (ms.length === 1 ? `at minute ${ms[0]}` : `at minutes ${join(ms.map(String), 'and')}`),
+  minutes: (ms) => (ms.length === 1 ? `at minute ${ms[0]}` : `at minutes ${numbers(ms, 'and')}`),
+  seconds: (ss) => (ss.length === 1 ? `at second ${ss[0]}` : `at seconds ${numbers(ss, 'and')}`),
+  hours: (hs) => (hs.length === 1 ? `during hour ${hs[0]}` : `during hours ${numbers(hs, 'and')}`),
   count: (n) => (n === 1 ? ', once' : `, ${n} times`),
   until: (y, m, d) => `, until ${EN_MONTHS[m - 1]} ${d}, ${y}`,
 }
@@ -547,14 +660,20 @@ function deNoun(noun: Noun): string {
       return join(noun.wds.map((d) => DE_DAYS[d]), 'oder')
     case 'week':
       return 'Kalenderwoche'
+    case 'occurrence':
+      return 'Termin'
   }
 }
+
+/** Nominative after "der": erste, letzte, 6. */
+const deNominative = (n: number) => deOrdinal(n).replace(/en$/, 'e')
 
 const DE_EVERY = ['jährlich', 'monatlich', 'wöchentlich', 'täglich', 'stündlich', 'jede Minute', 'jede Sekunde']
 const DE_UNITS = ['Jahre', 'Monate', 'Wochen', 'Tage', 'Stunden', 'Minuten', 'Sekunden']
 
 const de: Lang = {
   and: 'und',
+  or: 'oder',
   frame: (f, n) => (n === 1 ? DE_EVERY[f] : `alle ${n} ${DE_UNITS[f]}`),
   everyWeekday: 'werktags (Mo–Fr)',
   weeklyOn: (days, n) => `${de.frame(WEEKLY, n)} ${de.onDays(days)}`,
@@ -573,13 +692,24 @@ const de: Lang = {
   ofMonths: (months) => `im ${join(months.map((m) => DE_MONTHS[m - 1]), 'und')}`,
   inMonths: (months) => `im ${join(months.map((m) => DE_MONTHS[m - 1]), 'und')}`,
   ofYear: 'des Jahres',
-  ifDays: (days) => `, wenn es ein ${isMonFri(days) ? 'Werktag' : join(days.map((d) => DE_DAYS[d]), 'oder')} ist`,
+  nominal: (items, conj) => {
+    const art = (noun: Noun) => (noun.k === 'week' ? 'die' : 'der')
+    if (allSameNoun(items))
+      return `${art(items[0].noun)} ${join(items.map((i) => deNominative(i.n)), conj)} ${deNoun(items[0].noun)}`
+    return join(items.map((i) => `${art(i.noun)} ${deNominative(i.n)} ${deNoun(i.noun)}`), conj)
+  },
+  ifDays: (days, nth) =>
+    `, wenn es ${either(days.length ? `ein ${isMonFri(days) ? 'Werktag' : join(days.map((d) => DE_DAYS[d]), 'oder')}` : '', nth, 'oder')} ist`,
+  only: 'nur',
+  each: ['jedes Jahres', 'jedes Monats', 'jeder Woche', 'jedes Tages', 'jeder Stunde', 'jeder Minute', 'jeder Sekunde'],
   weeks: (weeks) =>
     weeks.length === 1 ? `in Kalenderwoche ${weeks[0]}` : `in den Kalenderwochen ${join(weeks.map(String), 'und')}`,
   clock: hm,
   ampm: ['AM', 'PM'],
   times: (clocks) => `um ${join(clocks, 'und')}`,
-  minutes: (ms) => (ms.length === 1 ? `zur Minute ${ms[0]}` : `zu den Minuten ${join(ms.map(String), 'und')}`),
+  minutes: (ms) => (ms.length === 1 ? `zur Minute ${ms[0]}` : `zu den Minuten ${numbers(ms, 'und')}`),
+  seconds: (ss) => (ss.length === 1 ? `zur Sekunde ${ss[0]}` : `zu den Sekunden ${numbers(ss, 'und')}`),
+  hours: (hs) => (hs.length === 1 ? `in der Stunde ${hs[0]}` : `in den Stunden ${numbers(hs, 'und')}`),
   count: (n) => (n === 1 ? ', einmal' : `, ${n}-mal`),
   until: (y, m, d) => `, bis zum ${d}. ${DE_MONTHS[m - 1]} ${y}`,
 }
@@ -615,6 +745,8 @@ function frNoun(noun: Noun): [string, boolean] {
       return [join(noun.wds.map((d) => FR_DAYS[d]), 'ou'), false]
     case 'week':
       return ['semaine', true]
+    case 'occurrence':
+      return ['occurrence', true]
   }
 }
 
@@ -628,6 +760,7 @@ const FR_UNITS = ['tous les # ans', 'tous les # mois', 'toutes les # semaines', 
 
 const fr: Lang = {
   and: 'et',
+  or: 'ou',
   frame: (f, n) => (n === 1 ? FR_EVERY[f] : FR_UNITS[f].replace('#', String(n))),
   everyWeekday: 'tous les jours ouvrés',
   weeklyOn: (days, n) => `${fr.frame(WEEKLY, n)} ${fr.onDays(days)}`,
@@ -653,12 +786,18 @@ const fr: Lang = {
   ofMonths: (months) => (/^[aeiouéè]/.test(FR_MONTHS[months[0] - 1]) ? "d'" : 'de ') + frMonths(months),
   inMonths: (months) => `en ${frMonths(months)}`,
   ofYear: "de l'année",
-  ifDays: (days) => `, si c'est un ${isMonFri(days) ? 'jour ouvré' : join(days.map((d) => FR_DAYS[d]), 'ou')}`,
+  nominal: (items, conj) => romanceNominal(items, conj, frOrdinal, frNoun, frArticle),
+  ifDays: (days, nth) =>
+    `, si c'est ${either(days.length ? `un ${isMonFri(days) ? 'jour ouvré' : join(days.map((d) => FR_DAYS[d]), 'ou')}` : '', nth, 'ou')}`,
+  only: 'uniquement',
+  each: ['de chaque année', 'de chaque mois', 'de chaque semaine', 'de chaque jour', 'de chaque heure', 'de chaque minute', 'de chaque seconde'],
   weeks: (weeks) => (weeks.length === 1 ? `en semaine ${weeks[0]}` : `en semaines ${join(weeks.map(String), 'et')}`),
   clock: frTime,
   ampm: ['AM', 'PM'],
   times: (clocks) => `à ${join(clocks, 'et')}`,
-  minutes: (ms) => (ms.length === 1 ? `à la minute ${ms[0]}` : `aux minutes ${join(ms.map(String), 'et')}`),
+  minutes: (ms) => (ms.length === 1 ? `à la minute ${ms[0]}` : `aux minutes ${numbers(ms, 'et')}`),
+  seconds: (ss) => (ss.length === 1 ? `à la seconde ${ss[0]}` : `aux secondes ${numbers(ss, 'et')}`),
+  hours: (hs) => (hs.length === 1 ? `pendant l'heure ${hs[0]}` : `pendant les heures ${numbers(hs, 'et')}`),
   count: (n) => `, ${n} fois`,
   until: (y, m, d) => `, jusqu'au ${frDay(d)} ${FR_MONTHS[m - 1]} ${y}`,
 }
@@ -692,6 +831,8 @@ function esNoun(noun: Noun): [string, boolean] {
       return [join(noun.wds.map((d) => ES_DAYS[d]), 'o'), false]
     case 'week':
       return ['semana', true]
+    case 'occurrence':
+      return ['repetición', true]
   }
 }
 
@@ -702,6 +843,7 @@ const ES_UNITS = ['años', 'meses', 'semanas', 'días', 'horas', 'minutos', 'seg
 
 const es: Lang = {
   and: 'y',
+  or: 'o',
   frame: (f, n) => (n === 1 ? ES_EVERY[f] : `cada ${n} ${ES_UNITS[f]}`),
   everyWeekday: 'todos los días laborables',
   weeklyOn: (days, n) => `${es.frame(WEEKLY, n)} ${es.onDays(days)}`,
@@ -730,12 +872,18 @@ const es: Lang = {
   ofMonths: (months) => `de ${esMonths(months)}`,
   inMonths: (months) => `en ${esMonths(months)}`,
   ofYear: 'del año',
-  ifDays: (days) => `, si es ${isMonFri(days) ? 'un día laborable' : join(days.map((d) => ES_DAYS[d]), 'o')}`,
+  nominal: (items, conj) => romanceNominal(items, conj, esOrdinal, esNoun, (_, fem) => (fem ? 'la ' : 'el ')),
+  ifDays: (days, nth) =>
+    `, si es ${either(days.length ? (isMonFri(days) ? 'un día laborable' : join(days.map((d) => ES_DAYS[d]), 'o')) : '', nth, 'o')}`,
+  only: 'solo',
+  each: ['de cada año', 'de cada mes', 'de cada semana', 'de cada día', 'de cada hora', 'de cada minuto', 'de cada segundo'],
   weeks: (weeks) => (weeks.length === 1 ? `en la semana ${weeks[0]}` : `en las semanas ${join(weeks.map(String), 'y')}`),
   clock: hm,
   ampm: ['a. m.', 'p. m.'],
   times: (clocks, one) => `${one ? 'a la' : 'a las'} ${join(clocks, 'y')}`,
-  minutes: (ms) => (ms.length === 1 ? `en el minuto ${ms[0]}` : `en los minutos ${join(ms.map(String), 'y')}`),
+  minutes: (ms) => (ms.length === 1 ? `en el minuto ${ms[0]}` : `en los minutos ${numbers(ms, 'y')}`),
+  seconds: (ss) => (ss.length === 1 ? `en el segundo ${ss[0]}` : `en los segundos ${numbers(ss, 'y')}`),
+  hours: (hs) => (hs.length === 1 ? `durante la hora ${hs[0]}` : `durante las horas ${numbers(hs, 'y')}`),
   count: (n) => (n === 1 ? ', 1 vez' : `, ${n} veces`),
   until: (y, m, d) => `, hasta el ${d} de ${ES_MONTHS[m - 1]} de ${y}`,
 }
@@ -772,6 +920,8 @@ function itNoun(noun: Noun): [string, boolean] {
       return [join(noun.wds.map((d) => IT_DAYS[d]), 'o'), noun.wds[0] === 6]
     case 'week':
       return ['settimana', true]
+    case 'occurrence':
+      return ['occorrenza', true]
   }
 }
 
@@ -785,6 +935,7 @@ const IT_UNITS = ['anni', 'mesi', 'settimane', 'giorni', 'ore', 'minuti', 'secon
 
 const it: Lang = {
   and: 'e',
+  or: 'o',
   frame: (f, n) => (n === 1 ? IT_EVERY[f] : `ogni ${n} ${IT_UNITS[f]}`),
   everyWeekday: 'ogni giorno feriale',
   weeklyOn: (days, n) =>
@@ -816,13 +967,19 @@ const it: Lang = {
   ofMonths: (months) => `di ${itMonths(months)}`,
   inMonths: (months) => `a ${itMonths(months)}`,
   ofYear: "dell'anno",
-  ifDays: (days) => `, se è ${isMonFri(days) ? 'un giorno feriale' : join(days.map((d) => IT_DAYS[d]), 'o')}`,
+  nominal: (items, conj) => romanceNominal(items, conj, itOrdinal, itNoun, itArticle),
+  ifDays: (days, nth) =>
+    `, se è ${either(days.length ? (isMonFri(days) ? 'un giorno feriale' : join(days.map((d) => IT_DAYS[d]), 'o')) : '', nth, 'o')}`,
+  only: 'solo',
+  each: ['di ogni anno', 'di ogni mese', 'di ogni settimana', 'di ogni giorno', "di ogni ora", 'di ogni minuto', 'di ogni secondo'],
   weeks: (weeks) =>
     weeks.length === 1 ? `nella settimana ${weeks[0]}` : `nelle settimane ${join(weeks.map(String), 'e')}`,
   clock: hm,
   ampm: ['AM', 'PM'],
   times: (clocks, one) => `${one ? "all'" : 'alle '}${join(clocks, 'e')}`,
-  minutes: (ms) => (ms.length === 1 ? `al minuto ${ms[0]}` : `ai minuti ${join(ms.map(String), 'e')}`),
+  minutes: (ms) => (ms.length === 1 ? `al minuto ${ms[0]}` : `ai minuti ${numbers(ms, 'e')}`),
+  seconds: (ss) => (ss.length === 1 ? `al secondo ${ss[0]}` : `ai secondi ${numbers(ss, 'e')}`),
+  hours: (hs) => (hs.length === 1 ? `durante l'ora ${hs[0]}` : `durante le ore ${numbers(hs, 'e')}`),
   count: (n) => (n === 1 ? ', 1 volta' : `, ${n} volte`),
   until: (y, m, d) => `, fino ${d === 1 ? 'al 1°' : itVowelNumber(d) ? `all'${d}` : `al ${d}`} ${IT_MONTHS[m - 1]} ${y}`,
 }
@@ -857,6 +1014,8 @@ function ptNoun(noun: Noun): [string, boolean] {
       return [join(noun.wds.map((d) => PT_DAYS[d]), 'ou'), ptFem(noun.wds[0])]
     case 'week':
       return ['semana', true]
+    case 'occurrence':
+      return ['ocorrência', true]
   }
 }
 
@@ -868,6 +1027,7 @@ const PT_UNITS = ['anos', 'meses', 'semanas', 'dias', 'horas', 'minutos', 'segun
 
 const pt: Lang = {
   and: 'e',
+  or: 'ou',
   frame: (f, n) => (n === 1 ? PT_EVERY[f] : `a cada ${n} ${PT_UNITS[f]}`),
   everyWeekday: 'todos os dias úteis',
   weeklyOn: (days, n) => `${pt.frame(WEEKLY, n)} ${pt.onDays(days)}`,
@@ -894,12 +1054,18 @@ const pt: Lang = {
   ofMonths: (months) => `de ${ptMonths(months)}`,
   inMonths: (months) => `em ${ptMonths(months)}`,
   ofYear: 'do ano',
-  ifDays: (days) => `, se for ${isMonFri(days) ? 'um dia útil' : join(days.map((d) => PT_DAYS[d]), 'ou')}`,
+  nominal: (items, conj) => romanceNominal(items, conj, ptOrdinal, ptNoun, (_, fem) => (fem ? 'a ' : 'o ')),
+  ifDays: (days, nth) =>
+    `, se for ${either(days.length ? (isMonFri(days) ? 'um dia útil' : join(days.map((d) => PT_DAYS[d]), 'ou')) : '', nth, 'ou')}`,
+  only: 'somente',
+  each: ['de cada ano', 'de cada mês', 'de cada semana', 'de cada dia', 'de cada hora', 'de cada minuto', 'de cada segundo'],
   weeks: (weeks) => (weeks.length === 1 ? `na semana ${weeks[0]}` : `nas semanas ${join(weeks.map(String), 'e')}`),
   clock: hm,
   ampm: ['AM', 'PM'],
   times: (clocks, one) => `${one ? 'à' : 'às'} ${join(clocks, 'e')}`,
-  minutes: (ms) => (ms.length === 1 ? `no minuto ${ms[0]}` : `nos minutos ${join(ms.map(String), 'e')}`),
+  minutes: (ms) => (ms.length === 1 ? `no minuto ${ms[0]}` : `nos minutos ${numbers(ms, 'e')}`),
+  seconds: (ss) => (ss.length === 1 ? `no segundo ${ss[0]}` : `nos segundos ${numbers(ss, 'e')}`),
+  hours: (hs) => (hs.length === 1 ? `durante a hora ${hs[0]}` : `durante as horas ${numbers(hs, 'e')}`),
   count: (n) => (n === 1 ? ', 1 vez' : `, ${n} vezes`),
   until: (y, m, d) => `, até ${ptDay(d)} de ${PT_MONTHS[m - 1]} de ${y}`,
 }

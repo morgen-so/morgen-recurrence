@@ -146,8 +146,13 @@ week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first
 rewritten into the simplest frequency with the same occurrences
 (`DAILY;BYDAY=MO` reads "Every week on Monday"). Only what the rule states is
 described: a weekly rule without BYDAY is "Every week", whatever its DTSTART.
-WKST, SKIP and BYSETPOS next to BYMONTHDAY/BYYEARDAY/BYWEEKNO are not
-described.
+WKST and SKIP are not described.
+
+BYSETPOS reads "on the second Monday" when it picks days. When it picks among
+several times a day, or among month days, the rule is described without it and
+then ", only the second occurrence of each month". More than 10 times of day
+are described by their hours, minutes and seconds, with ranges: "Every day
+during hours 9–17 at minutes 0 and 30".
 Weekday and month names are built in, so the package needs no `intl` data.
 
 The TypeScript package gives the same text for the same rule: both run the

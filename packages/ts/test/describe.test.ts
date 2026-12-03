@@ -84,6 +84,19 @@ describe('describeRRule', () => {
     )
   })
 
+  it("rejects an RRule's parsed options", () => {
+    // RRule.options moves -1FR to bynweekday and adds DTSTART's time as BYHOUR/BYMINUTE.
+    const rule = RRule.fromString('DTSTART:20250106T093000\nRRULE:FREQ=MONTHLY;BYDAY=-1FR')
+    expect(() => describeRRule(rule.options)).toThrow(/origOptions/)
+    expect(describeRRule(rule.origOptions)).toBe('Every month on the last Friday')
+  })
+
+  it('keeps long lists of times short', () => {
+    const all = (n: number) => Array.from({ length: n }, (_, i) => i).join(',')
+    const rule = `FREQ=SECONDLY;BYHOUR=${all(24)};BYMINUTE=${all(60)};BYSECOND=${all(60)}`
+    expect(describeRRule(rule)).toBe('Every day during hours 0–23 at minutes 0–59 at seconds 0–59')
+  })
+
   it('describes the rules of an RRuleSet', () => {
     const set = new RRuleSet()
     set.rrule(new RRule({ freq: Frequency.WEEKLY, byweekday: RRule.TU }))

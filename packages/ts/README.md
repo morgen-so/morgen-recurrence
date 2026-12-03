@@ -25,8 +25,10 @@ schemas: what a project adapts (the frequency limit, a default `interval`,
 ## Describing rules in words
 
 `describeRRule(rule, options)` describes a rule in English, German, Spanish,
-French, Italian or Brazilian Portuguese. `rule` is an `RRule`, its options or
-an RRULE string. `options` is a locale or `{ locale, hour12, timeZone,
+French, Italian or Brazilian Portuguese. `rule` is an `RRule`, its
+`origOptions` or an RRULE string. An `RRule`'s `options` are rejected: rrule.js
+fills them in from DTSTART (an `FREQ=MONTHLY;BYDAY=-1FR` rule gets `byhour` 9,
+`byminute` 30), so they no longer say what the rule says. `options` is a locale or `{ locale, hour12, timeZone,
 timeZones }`. `describeRRules(rules, options)` joins several rules of one event
 with semicolons, for example an `RRuleSet`'s `rrules()`:
 
@@ -63,13 +65,30 @@ describeRRule('FREQ=DAILY;BYHOUR=8;BYMINUTE=30;UNTIL=20270130T233000Z', {
   an `RRule`. Leave both out for all-day and floating events, and for rules
   converted from JSCalendar, whose `until` is already local.
 
+For a JSCalendar rule, convert it with `keepJsCalendarMeaning` and the event's
+start, so that the RRULE has the occurrences RFC 8984 gives it. Without them a
+yearly rule with only `byMonthDay` becomes an RRULE for every month:
+
+```ts
+const rule = { '@type': 'RecurrenceRule', frequency: 'yearly', byMonthDay: [15] } as const
+describeRRule(jsCalendarToRRule(rule)!)  // "Every month on the 15th" (FREQ=YEARLY;BYMONTHDAY=15)
+describeRRule(jsCalendarToRRule(rule, { start: new Date('2025-03-15T09:00:00Z'), keepJsCalendarMeaning: true })!)
+// "Every year on March 15" (FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15)
+```
+
 Every rule part is described: frequency and interval, weekdays ("every
 weekday" for Monday to Friday), nth weekdays, month days, months, year days,
 week numbers, BYSETPOS, times of day, COUNT and UNTIL. A rule is first rewritten
 into the simplest frequency with the same occurrences (`DAILY;BYDAY=MO` reads
 "Every week on Monday"). Only what the rule states is described: a weekly
-rule without BYDAY is "Every week", whatever its DTSTART. WKST, SKIP and
-BYSETPOS next to BYMONTHDAY/BYYEARDAY/BYWEEKNO are not described.
+rule without BYDAY is "Every week", whatever its DTSTART. WKST and SKIP are not
+described.
+
+BYSETPOS reads "on the second Monday" when it picks days. When it picks among
+several times a day, or among month days, the rule is described without it and
+then ", only the second occurrence of each month". More than 10 times of day
+are described by their hours, minutes and seconds, with ranges: "Every day
+during hours 9–17 at minutes 0 and 30".
 
 The Dart package gives the same text for the same rule: both run the table in
 [`fixtures/describe/describe.json`](../../fixtures/describe/describe.json).
