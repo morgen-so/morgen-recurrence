@@ -46,6 +46,13 @@ export interface DescribeOptions {
   timeZone?: string
   /** Time zone conversions (see TimeZones), for [timeZone]. */
   timeZones?: TimeZones
+  /**
+   * The event's start (floating: its wall-clock time as UTC fields), for a
+   * rule without DTSTART, such as the output of jsCalendarToRRule. It gives
+   * the parts of a time of day the rule leaves out: the 9 of a 09:00 event's
+   * BYMINUTE=30. Without a start they are not guessed ("at minute 30").
+   */
+  dtstart?: Date
 }
 
 /**
@@ -63,7 +70,7 @@ export interface DescribeOptions {
  * zone when [DescribeOptions.timeZone] is given. Not described: WKST and
  * SKIP/RSCALE.
  *
- * BYSETPOS reads "on the second Monday" when it picks days; otherwise the rule
+ * BYSETPOS reads "on the second Monday" when it picks among BYDAY days; otherwise the rule
  * is described without it, followed by ", only the second occurrence of each
  * month". More than 10 times of day are described by their hours, minutes and
  * seconds ("during hours 9–17 at minutes 0 and 30").
@@ -126,6 +133,8 @@ interface Model {
   startHour: number
   startMinute: number
   startSecond: number
+  /** False for a rule without DTSTART: startHour… are then 0 and not shown. */
+  startKnown: boolean
 }
 
 const list = <T>(v: T | T[] | null | undefined): T[] =>
@@ -159,9 +168,10 @@ function toModel(rule: DescribableRule, options: DescribeOptions): Model {
     if (w.n && o.freq <= MONTHLY) nth.push([w.n, w.weekday])
     else days.push(w.weekday)
   }
-  const dt = o.dtstart
+  // An RRule built without dtstart starts now: its options have the time used.
+  const dt = rule instanceof RRule ? rule.options.dtstart : o.dtstart ?? options.dtstart
   let until = o.until
-  const zone = options.timeZone ?? o.tzid
+  const zone = options.timeZone ?? (rule instanceof RRule ? rule.options.tzid : o.tzid)
   if (until && zone && !isUtcName(zone) && options.timeZones) until = options.timeZones.fromInstant(until, zone)
   return makeModel({
     freq: o.freq,
@@ -181,6 +191,7 @@ function toModel(rule: DescribableRule, options: DescribeOptions): Model {
     startHour: dt ? dt.getUTCHours() : 0,
     startMinute: dt ? dt.getUTCMinutes() : 0,
     startSecond: dt ? dt.getUTCSeconds() : 0,
+    startKnown: !!dt,
   })
 }
 
@@ -300,9 +311,11 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
   const monFri = sameList(m.days, MON_FRI)
   // BYSETPOS picks among all occurrences of a period. It picks days ("the
   // second Monday") only when each day has one time, and the period's days are
-  // all of its days that match BYDAY (and BYMONTH).
+  // all of its days that match BYDAY (and BYMONTH). Without BYDAY the day comes
+  // from DTSTART (the 15th of each month), and there is one per period.
   const daySetpos =
     m.setpos.length > 0 &&
+    m.days.length > 0 &&
     F <= WEEKLY &&
     !m.nth.length &&
     !m.monthdays.length &&
@@ -342,7 +355,7 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
   }
 
   if (daySetpos) {
-    const noun: Noun = !m.days.length || m.days.length === 7
+    const noun: Noun = m.days.length === 7
       ? { k: 'day' }
       : monFri
       ? { k: 'weekday' }
@@ -400,7 +413,8 @@ function describe(m: Model, l: Lang, hour12: boolean): string {
   if (filter) parts.push(filter)
 
   const showSeconds = m.seconds.some((s) => s !== 0)
-  if (F <= DAILY ? m.hours.length || m.minutes.length || m.seconds.length : F === HOURLY && m.hours.length) {
+  const clockTimes = m.startKnown || (m.hours.length > 0 && m.minutes.length > 0)
+  if (clockTimes && (F <= DAILY ? m.hours.length || m.minutes.length || m.seconds.length : F === HOURLY && m.hours.length)) {
     // Times of day: what the rule leaves out comes from DTSTART.
     const hours = m.hours.length ? m.hours : [m.startHour]
     const minutes = m.minutes.length ? m.minutes : [m.startMinute]

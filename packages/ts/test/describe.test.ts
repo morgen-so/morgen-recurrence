@@ -10,6 +10,8 @@ import {
   DESCRIBE_LANGUAGES,
   DescribeOptions,
   Frequency,
+  jsCalendarToRRule,
+  JSCalendarRecurrenceRule,
   RRule,
   RRuleSet,
   TimeZones,
@@ -89,6 +91,36 @@ describe('describeRRule', () => {
     const rule = RRule.fromString('DTSTART:20250106T093000\nRRULE:FREQ=MONTHLY;BYDAY=-1FR')
     expect(() => describeRRule(rule.options)).toThrow(/origOptions/)
     expect(describeRRule(rule.origOptions)).toBe('Every month on the last Friday')
+  })
+
+  it('takes the start of an RRule built without dtstart, or from the options', () => {
+    const now = new Date()
+    const rule = new RRule({ freq: Frequency.DAILY, byminute: 30 })
+    expect(describeRRule(rule)).toBe(`Every day at ${rule.options.dtstart.getUTCHours()}:30`)
+    expect(now.getTime() - rule.options.dtstart.getTime()).toBeLessThan(60_000)
+
+    const js = { frequency: 'daily', byMinute: [30] } satisfies JSCalendarRecurrenceRule
+    const start = new Date('2025-01-06T09:30:00Z')
+    const rrule = jsCalendarToRRule(js, { start, keepJsCalendarMeaning: true })!
+    expect(describeRRule(rrule, { dtstart: start })).toBe('Every day at 9:30')
+    // Without a start, the hour isn't guessed.
+    expect(describeRRule(rrule)).toBe('Every day at minute 30')
+    expect(describeRRule('FREQ=DAILY;BYHOUR=8;BYMINUTE=30')).toBe('Every day at 8:30')
+  })
+
+  it('describes the JSCalendar examples of the README', () => {
+    const rule = { frequency: 'yearly', byMonthDay: [15] } satisfies JSCalendarRecurrenceRule
+    const start = new Date('2025-03-15T09:00:00Z')
+    expect(describeRRule(jsCalendarToRRule(rule)!)).toBe('Every month on the 15th')
+    expect(describeRRule(jsCalendarToRRule(rule, { start, keepJsCalendarMeaning: true })!, { dtstart: start })).toBe(
+      'Every year on March 15'
+    )
+    // A zoned UNTIL is an instant: its date needs the event's zone.
+    const until = { frequency: 'weekly', until: '2027-01-31T08:30:00' } satisfies JSCalendarRecurrenceRule
+    const zoned = jsCalendarToRRule(until, { untilForm: 'zoned', timeZone: 'Asia/Tokyo', zones })!
+    expect(zoned).toBe('FREQ=WEEKLY;UNTIL=20270130T233000Z')
+    expect(describeRRule(zoned, { timeZone: 'Asia/Tokyo', timeZones: zones })).toBe('Every week, until January 31, 2027')
+    expect(describeRRule(jsCalendarToRRule(until)!)).toBe('Every week, until January 31, 2027')
   })
 
   it('keeps long lists of times short', () => {

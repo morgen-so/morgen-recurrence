@@ -28,12 +28,13 @@ schemas: what a project adapts (the frequency limit, a default `interval`,
 French, Italian or Brazilian Portuguese. `rule` is an `RRule`, its
 `origOptions` or an RRULE string. An `RRule`'s `options` are rejected: rrule.js
 fills them in from DTSTART (an `FREQ=MONTHLY;BYDAY=-1FR` rule gets `byhour` 9,
-`byminute` 30), so they no longer say what the rule says. `options` is a locale or `{ locale, hour12, timeZone,
-timeZones }`. `describeRRules(rules, options)` joins several rules of one event
-with semicolons, for example an `RRuleSet`'s `rrules()`:
+`byminute` 30), so they no longer say what the rule says. `options` is a
+locale or `{ locale, hour12, timeZone, timeZones, dtstart }`.
+`describeRRules(rules, options)` joins several rules of one event with
+semicolons, for example an `RRuleSet`'s `rrules()`:
 
 ```ts
-import { describeRRule, describeRRules, jsCalendarToRRule } from '@morgen-so/rrule'
+import { describeRRule, describeRRules, jsCalendarToRRule, JSCalendarRecurrenceRule } from '@morgen-so/rrule'
 
 describeRRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH;COUNT=6', 'en')
 // "Every 2 weeks on Tuesday and Thursday, 6 times"
@@ -62,17 +63,25 @@ describeRRule('FREQ=DAILY;BYHOUR=8;BYMINUTE=30;UNTIL=20270130T233000Z', {
   Without them, a UTC UNTIL shows its UTC date. That date can be a day early
   (Tokyo, 08:30 on January 31 is `20270130T233000Z`) or a day late (Los Angeles,
   end of January 31 is `20270201T075959Z`). `timeZone` defaults to the TZID of
-  an `RRule`. Leave both out for all-day and floating events, and for rules
-  converted from JSCalendar, whose `until` is already local.
+  an `RRule`. Leave both out only when UNTIL is a local date or time: all-day
+  and floating events, and rules from `jsCalendarToRRule` with the default
+  `untilForm: 'local'`. With `untilForm: 'utc'` or `'zoned'`, pass the event's
+  zone and the conversions.
+- **`dtstart`**: the event's start (floating), for a rule without DTSTART such
+  as the output of `jsCalendarToRRule`. It gives the parts of a time of day the
+  rule leaves out: a 09:30 event's `BYMINUTE=30` is "at 9:30". Without a start
+  nothing is guessed ("at minute 30"). An `RRule` has its own.
 
 For a JSCalendar rule, convert it with `keepJsCalendarMeaning` and the event's
-start, so that the RRULE has the occurrences RFC 8984 gives it. Without them a
-yearly rule with only `byMonthDay` becomes an RRULE for every month:
+start, so that the RRULE has the occurrences RFC 8984 gives it, and pass the
+start to `describeRRule` too. Without `keepJsCalendarMeaning` a yearly rule with
+only `byMonthDay` becomes an RRULE for every month:
 
 ```ts
-const rule = { '@type': 'RecurrenceRule', frequency: 'yearly', byMonthDay: [15] } as const
-describeRRule(jsCalendarToRRule(rule)!)  // "Every month on the 15th" (FREQ=YEARLY;BYMONTHDAY=15)
-describeRRule(jsCalendarToRRule(rule, { start: new Date('2025-03-15T09:00:00Z'), keepJsCalendarMeaning: true })!)
+const rule = { frequency: 'yearly', byMonthDay: [15] } satisfies JSCalendarRecurrenceRule
+const start = new Date('2025-03-15T09:00:00Z') // floating: 09:00 on March 15
+describeRRule(jsCalendarToRRule(rule)!) // "Every month on the 15th" (FREQ=YEARLY;BYMONTHDAY=15)
+describeRRule(jsCalendarToRRule(rule, { start, keepJsCalendarMeaning: true })!, { dtstart: start })
 // "Every year on March 15" (FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15)
 ```
 
@@ -84,8 +93,9 @@ into the simplest frequency with the same occurrences (`DAILY;BYDAY=MO` reads
 rule without BYDAY is "Every week", whatever its DTSTART. WKST and SKIP are not
 described.
 
-BYSETPOS reads "on the second Monday" when it picks days. When it picks among
-several times a day, or among month days, the rule is described without it and
+BYSETPOS reads "on the second Monday" when it picks among the days of BYDAY.
+When it picks among several times a day, among month days, or among the one
+day per period that DTSTART gives, the rule is described without it and
 then ", only the second occurrence of each month". More than 10 times of day
 are described by their hours, minutes and seconds, with ranges: "Every day
 during hours 9–17 at minutes 0 and 30".

@@ -148,8 +148,9 @@ rewritten into the simplest frequency with the same occurrences
 described: a weekly rule without BYDAY is "Every week", whatever its DTSTART.
 WKST and SKIP are not described.
 
-BYSETPOS reads "on the second Monday" when it picks days. When it picks among
-several times a day, or among month days, the rule is described without it and
+BYSETPOS reads "on the second Monday" when it picks among the days of BYDAY.
+When it picks among several times a day, among month days, or among the one
+day per period that DTSTART gives, the rule is described without it and
 then ", only the second occurrence of each month". More than 10 times of day
 are described by their hours, minutes and seconds, with ranges: "Every day
 during hours 9–17 at minutes 0 and 30".

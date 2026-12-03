@@ -41,7 +41,7 @@ const describeLanguages = ['en', 'de', 'es', 'fr', 'it', 'pt'];
 /// read for the parts of a time of day the rule leaves out (the minute of a
 /// BYHOUR time). Not described: WKST and SKIP.
 ///
-/// BYSETPOS reads "on the second Monday" when it picks days; otherwise the
+/// BYSETPOS reads "on the second Monday" when it picks among BYDAY days; otherwise the
 /// rule is described without it, followed by ", only the second occurrence
 /// of each month". More than 10 times of day are described by their hours,
 /// minutes and seconds ("during hours 9–17 at minutes 0 and 30").
@@ -291,8 +291,10 @@ String _describe(_Model m, _Lang l, bool hour12) {
   final monFri = _isMonFri(m.days);
   // BYSETPOS picks among all occurrences of a period. It picks days ("the
   // second Monday") only when each day has one time, and the period's days
-  // are all of its days that match BYDAY (and BYMONTH).
+  // are all of its days that match BYDAY (and BYMONTH). Without BYDAY the day
+  // comes from DTSTART (the 15th of each month), and there is one per period.
   final daySetpos = m.setpos.isNotEmpty &&
+      m.days.isNotEmpty &&
       f <= _weekly &&
       m.nth.isEmpty &&
       m.monthdays.isEmpty &&
@@ -337,7 +339,7 @@ String _describe(_Model m, _Lang l, bool hour12) {
   }
 
   if (daySetpos) {
-    final noun = m.days.isEmpty || m.days.length == 7
+    final noun = m.days.length == 7
         ? const _Noun(_K.day)
         : monFri
             ? const _Noun(_K.weekday)
